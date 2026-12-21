@@ -1,4 +1,5 @@
-/* Today's shared leaderboard, built and ranked by the server. Refreshes every 30 s while visible. */
+/* Today's shared leaderboard, built and ranked by the server. Refreshes every 60 s while the tab is
+ * visible, and right away when the player comes back to the tab. */
 function renderBoard(b){
   $('lbNum').textContent='#'+b.num;
   const ol=$('lbList');ol.textContent='';
@@ -15,4 +16,5 @@ async function refreshBoard(){
   try{renderBoard(await API.get('board'))}
   catch(e){$('lbNote').textContent=e.code==='offline'?'Can’t reach today’s leaderboard.':'Leaderboard unavailable right now.'}
 }
-setInterval(()=>{if(!document.hidden)refreshBoard()},30000);
+setInterval(()=>{if(!document.hidden)refreshBoard()},60000);
+document.addEventListener('visibilitychange',()=>{if(!document.hidden)refreshBoard()});
