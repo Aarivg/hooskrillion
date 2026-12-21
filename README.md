@@ -1,6 +1,6 @@
 # HOOSKRILLION
 
-### [▶ Play HOOSKRILLION](https://aarivg.github.io/hooskrillion/)
+### [▶ Play HOOSKRILLION](https://hooskrillion.pages.dev/)
 
 The UVA deep-cut trivia climb: give the rarest valid answer to 7 daily UVA prompts, 25 seconds each.
 
@@ -13,10 +13,12 @@ The UVA deep-cut trivia climb: give the rarest valid answer to 7 daily UVA promp
 ## Development
 
 ```sh
-npm start        # serve locally at http://localhost:8080
-npm test         # answer bank, matching, daily picks, name filter
-npm run build    # single-file dist/ (deployed to GitHub Pages on every push to main)
+npm install
+npm run dev      # the full site and game server at http://localhost:8788
+npm test         # answer bank, matching, daily picks, name filter, server and attack cases
 ```
+
+Runs on Cloudflare Pages: static files from `dist/`, the game server in `functions/` and `server/`, scores in D1. Every push to `main` deploys. Answers and scoring stay on the server; see [SECURITY.md](SECURITY.md).
 
 Prompts live in `js/data/*.js`. Never rename a prompt `id` or reorder `PROMPT_ORDER`, because that reshuffles every day's prompts.
 
