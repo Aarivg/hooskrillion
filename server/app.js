@@ -1,0 +1,287 @@
+/* HOOSKRILLION game server (Cloudflare Pages Functions + D1).
+ *
+ * The browser never sees the answer bank. It only learns a prompt when that prompt's clock starts,
+ * learns whether each guess is accepted (and its tier), and gets the full answer key after its
+ * seventh answer. The server keeps the clock, scores every answer, and builds the leaderboard, so
+ * nothing a player sends can change a score except a valid answer typed in time.
+ *
+ * Defenses, in order of a request's path:
+ *   POST only from this site's own origin, JSON only, small bodies only
+ *   device id in an HttpOnly, Secure, SameSite=Strict __Host- cookie (stored only as a hash)
+ *   proof-of-work + per-network rate limit before a climb can start (stops scripted floods)
+ *   names re-checked by the server-side filter
+ *   one climb per device per day; each step is a compare-and-swap on (day, device, prompt index)
+ *   server-held 25 s clock with a short network grace; late answers count as misses
+ *   700 ms cooldown between wrong guesses, enforced on the server
+ *   hidden/banned entries are dropped from the board (moderation runs in the D1 console, so there is
+ *   no admin endpoint to attack)
+ */
+import { TIERS, P, match, SAFE, pick7, hash } from './bank.gen.js';
+
+export const CLOCK = 25000;        // ms per prompt
+export const GRACE = 1500;         // network slack after the clock hits zero
+export const COOL = 700;           // ms between wrong guesses
+export const POW_BITS = 18;        // ~260k hashes: a second or two on a phone, a real cost to a script
+const TZ = 'America/New_York';     // the day rolls over at midnight in Charlottesville
+const LAUNCH = Date.UTC(2026, 11, 21);
+const COOKIE = '__Host-hk';
+const MAX_BODY = 2048;
+
+/* ---------- days ---------- */
+const dayFmt = new Intl.DateTimeFormat('en-CA', { timeZone: TZ, year: 'numeric', month: '2-digit', day: '2-digit' });
+export const dayKey = (ms) => dayFmt.format(new Date(ms));
+export const dayNum = (day) => { const [y, m, d] = day.split('-').map(Number); return Math.round((Date.UTC(y, m - 1, d) - LAUNCH) / 864e5) + 1; };
+const prevDay = (day) => { const [y, m, d] = day.split('-').map(Number); return new Date(Date.UTC(y, m - 1, d - 1)).toISOString().slice(0, 10); };
+/* ms until the next midnight in Charlottesville */
+function msToNextDay(now) {
+  const today = dayKey(now);
+  let lo = now, hi = now + 26 * 36e5;
+  while (hi - lo > 1000) { const mid = Math.floor((lo + hi) / 2); if (dayKey(mid) === today) lo = mid; else hi = mid; }
+  return hi - now;
+}
+const ORDER = new Map();
+export function orderFor(day) { if (!ORDER.has(day)) { ORDER.set(day, pick7(hash('hoos' + day))); if (ORDER.size > 8) ORDER.delete(ORDER.keys().next().value); } return ORDER.get(day); }
+
+/* ---------- small helpers ---------- */
+class HttpError extends Error { constructor(status, code, extra) { super(code); this.status = status; this.code = code; this.extra = extra; } }
+const enc = new TextEncoder();
+const b64url = (buf) => btoa(String.fromCharCode(...new Uint8Array(buf))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+const sha256 = async (s) => new Uint8Array(await crypto.subtle.digest('SHA-256', enc.encode(s)));
+const randomToken = () => b64url(crypto.getRandomValues(new Uint8Array(32)));
+const leadingZeroBits = (bytes) => { let n = 0; for (const b of bytes) { if (b === 0) { n += 8; continue; } return n + Math.clz32(b) - 24; } return n; };
+
+const API_HEADERS = {
+  'Content-Type': 'application/json; charset=utf-8',
+  'Cache-Control': 'no-store',
+  'X-Content-Type-Options': 'nosniff',
+  'Content-Security-Policy': "default-src 'none'; frame-ancestors 'none'",
+  'Referrer-Policy': 'no-referrer',
+  'Cross-Origin-Resource-Policy': 'same-origin',
+};
+function json(data, status = 200, extra = {}) { return new Response(JSON.stringify(data), { status, headers: { ...API_HEADERS, ...extra } }); }
+
+/* ---------- database ---------- */
+const SCHEMA = [
+  `CREATE TABLE IF NOT EXISTS plays (
+     day TEXT NOT NULL, dev TEXT NOT NULL, name TEXT NOT NULL DEFAULT '', net TEXT NOT NULL DEFAULT '',
+     idx INTEGER NOT NULL DEFAULT 0, deadline INTEGER NOT NULL DEFAULT 0, last_try INTEGER NOT NULL DEFAULT 0,
+     picks TEXT NOT NULL DEFAULT '[]', score INTEGER NOT NULL DEFAULT 0, done INTEGER NOT NULL DEFAULT 0,
+     started INTEGER NOT NULL, finished INTEGER, hidden INTEGER NOT NULL DEFAULT 0,
+     PRIMARY KEY (day, dev))`,
+  'CREATE INDEX IF NOT EXISTS plays_board ON plays (day, done, hidden, score)',
+  'CREATE INDEX IF NOT EXISTS plays_dev ON plays (dev, day)',
+  'CREATE TABLE IF NOT EXISTS challenges (id TEXT PRIMARY KEY, salt TEXT NOT NULL, exp INTEGER NOT NULL)',
+  'CREATE TABLE IF NOT EXISTS limits (k TEXT PRIMARY KEY, n INTEGER NOT NULL, exp INTEGER NOT NULL)',
+  'CREATE TABLE IF NOT EXISTS banned (dev TEXT PRIMARY KEY, note TEXT)',
+];
+const ready = new WeakMap();
+function ensureSchema(db) {
+  if (!ready.has(db)) ready.set(db, db.batch(SCHEMA.map((s) => db.prepare(s))).catch((e) => { ready.delete(db); throw e; }));
+  return ready.get(db);
+}
+
+/* fixed-window counter; returns false once k has been hit more than max times in the window */
+async function allow(db, k, max, windowMs, now) {
+  const row = await db.prepare(
+    `INSERT INTO limits (k, n, exp) VALUES (?1, 1, ?2)
+     ON CONFLICT (k) DO UPDATE SET n = CASE WHEN exp < ?3 THEN 1 ELSE n + 1 END,
+                                   exp = CASE WHEN exp < ?3 THEN ?2 ELSE exp END
+     RETURNING n`).bind(k, now + windowMs, now).first();
+  return !row || row.n <= max;
+}
+
+const getPlay = (db, day, dev) => db.prepare('SELECT * FROM plays WHERE day = ?1 AND dev = ?2').bind(day, dev).first();
+
+/* ---------- views sent to the browser ---------- */
+const pickOut = (x) => ({ canon: x.c, tier: x.t, how: x.h, raw: x.r });
+function answerKey(day) {
+  return orderFor(day).map((pi) => {
+    const p = P[pi], tiers = [];
+    for (let t = 5; t >= 1; t--) { const names = p.list.filter((e) => e.tier === t).map((e) => e.name); if (names.length) tiers.push({ t, names }); }
+    return { q: p.q, tiers };
+  });
+}
+async function stats(db, dev, today) {
+  const { results } = await db.prepare('SELECT day, score, picks FROM plays WHERE dev = ?1 AND done = 1 ORDER BY day DESC LIMIT 400').bind(dev).all();
+  const days = new Map(results.map((r) => [r.day, r]));
+  let streak = 0, d = days.has(today) ? today : prevDay(today);
+  while (days.has(d)) { streak++; d = prevDay(d); }
+  let best = 0, run = 0, last = null;
+  for (const k of [...days.keys()].sort()) { run = last && prevDay(k) === last ? run + 1 : 1; best = Math.max(best, run); last = k; }
+  const scores = results.map((r) => r.score);
+  const gems = results.reduce((a, r) => a + JSON.parse(r.picks).filter((x) => x.t === 5).length, 0);
+  return { played: results.length, streak, best, avg: scores.length ? Math.round(scores.reduce((a, b) => a + b, 0) / scores.length) : 0,
+    top: scores.length ? Math.max(...scores) : 0, gems };
+}
+async function view(db, row, day, now, dev) {
+  const base = { day, num: dayNum(day), nextIn: msToNextDay(now), stats: await stats(db, dev, day) };
+  if (!row) return { ...base, status: 'new' };
+  const picks = JSON.parse(row.picks).map(pickOut);
+  if (row.done) {
+    const ahead = await db.prepare(
+      `SELECT COUNT(*) AS n FROM plays WHERE day = ?1 AND done = 1 AND hidden = 0 AND score > ?2
+       AND dev NOT IN (SELECT dev FROM banned)`).bind(day, row.score).first();
+    return { ...base, status: 'done', name: row.name, score: row.score, picks, key: answerKey(day),
+      prompts: orderFor(day).map((pi) => P[pi].q), rank: row.hidden ? null : ahead.n + 1 };
+  }
+  const out = { ...base, status: 'play', name: row.name, score: row.score, picks, i: row.idx, prompt: null };
+  if (row.deadline) out.prompt = { q: P[orderFor(day)[row.idx]].q, left: Math.max(0, row.deadline - now), clock: CLOCK };
+  return out;
+}
+
+/* ---------- moves ---------- */
+/* lock prompt i with pick x; a compare-and-swap so two racing requests can never both count */
+async function lock(db, row, i, x, now) {
+  const picks = [...JSON.parse(row.picks), x];
+  const score = picks.reduce((a, p) => a + TIERS[p.t].p, 0);
+  const done = picks.length >= 7 ? 1 : 0;
+  const r = await db.prepare(
+    `UPDATE plays SET picks = ?1, score = ?2, idx = ?3, deadline = 0, done = ?4, finished = ?5
+     WHERE day = ?6 AND dev = ?7 AND idx = ?8 AND done = 0`)
+    .bind(JSON.stringify(picks), score, i + 1, done, done ? now : null, row.day, row.dev, i).run();
+  return r.meta.changes === 1;
+}
+/* a clock that ran out while nobody was asking becomes a miss */
+async function settle(db, row, now) {
+  if (row && !row.done && row.deadline && now > row.deadline + GRACE) {
+    await lock(db, row, row.idx, { c: '', t: 0, h: 'miss', r: '' }, now);
+    return getPlay(db, row.day, row.dev);
+  }
+  return row;
+}
+
+async function board(db, day, dev) {
+  const { results } = await db.prepare(
+    `SELECT dev, name, score FROM plays WHERE day = ?1 AND done = 1 AND hidden = 0
+     AND dev NOT IN (SELECT dev FROM banned) ORDER BY score DESC, finished ASC LIMIT 10`).bind(day).all();
+  const count = await db.prepare(
+    `SELECT COUNT(*) AS n FROM plays WHERE day = ?1 AND done = 1 AND hidden = 0
+     AND dev NOT IN (SELECT dev FROM banned)`).bind(day).first();
+  let rank = 0, prev = null;
+  const rows = results.map((r, i) => { if (r.score !== prev) { rank = i + 1; prev = r.score; } return { rank, name: SAFE.display(r.name), score: r.score, me: r.dev === dev }; });
+  return { day, num: dayNum(day), rows, count: count.n };
+}
+
+/* ---------- request handling ---------- */
+async function readBody(request) {
+  const len = Number(request.headers.get('Content-Length') || 0);
+  if (len > MAX_BODY) throw new HttpError(413, 'too_big');
+  const text = await request.text();
+  if (text.length > MAX_BODY) throw new HttpError(413, 'too_big');
+  let b; try { b = JSON.parse(text || '{}'); } catch { throw new HttpError(400, 'bad_json'); }
+  if (!b || typeof b !== 'object' || Array.isArray(b)) throw new HttpError(400, 'bad_json');
+  return b;
+}
+const intArg = (v, lo, hi) => (Number.isInteger(v) && v >= lo && v <= hi ? v : null);
+
+export async function handle(request, env, opts = {}) {
+  const now = opts.now ? opts.now() : Date.now();
+  const url = new URL(request.url);
+  const route = url.pathname.replace(/^\/api\/?/, '').replace(/\/$/, '');
+  const method = request.method;
+  const db = env.DB;
+  let setCookie = null;
+  try {
+    if (method !== 'GET' && method !== 'POST') throw new HttpError(405, 'method');
+    if (method === 'POST') {
+      // only this site's own pages may make moves (blocks cross-site form posts and CSRF)
+      if (request.headers.get('Origin') !== url.origin) throw new HttpError(403, 'origin');
+      if (!/^application\/json\b/i.test(request.headers.get('Content-Type') || '')) throw new HttpError(415, 'type');
+    }
+    if (!db) throw new HttpError(503, 'no_db');
+    await ensureSchema(db);
+
+    // device id: a random 256-bit token in an HttpOnly cookie; the database only ever sees its hash
+    const m = (request.headers.get('Cookie') || '').match(/(?:^|;\s*)__Host-hk=([A-Za-z0-9_-]{43})(?:;|$)/);
+    let token = m ? m[1] : null;
+    if (!token) { token = randomToken(); setCookie = `${COOKIE}=${token}; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=34560000`; }
+    const dev = b64url(await sha256('dev:' + token));
+    const ip = request.headers.get('CF-Connecting-IP') || 'local';
+    const day = dayKey(now);
+    const out = (data, status = 200) => json(data, status, setCookie ? { 'Set-Cookie': setCookie } : {});
+
+    if (method === 'GET' && route === 'state') {
+      const row = await settle(db, await getPlay(db, day, dev), now);
+      return out(await view(db, row, day, now, dev));
+    }
+    if (method === 'GET' && route === 'board') return out(await board(db, day, dev));
+
+    if (method === 'POST' && route === 'challenge') {
+      if (!await allow(db, 'ch:' + ip, 120, 36e5, now)) throw new HttpError(429, 'slow');
+      const id = randomToken(), salt = randomToken();
+      if (Math.random() < 0.05) await db.batch([
+        db.prepare('DELETE FROM challenges WHERE exp < ?1').bind(now),
+        db.prepare('DELETE FROM limits WHERE exp < ?1').bind(now)]);
+      await db.prepare('INSERT INTO challenges (id, salt, exp) VALUES (?1, ?2, ?3)').bind(id, salt, now + 120000).run();
+      return out({ id, salt, bits: POW_BITS });
+    }
+
+    const b = method === 'POST' ? await readBody(request) : {};
+
+    if (method === 'POST' && route === 'start') {
+      let row = await getPlay(db, day, dev);
+      if (row) return out(await view(db, await settle(db, row, now), day, now, dev)); // already climbing today
+      const chk = SAFE.check(typeof b.name === 'string' ? b.name.slice(0, 64) : '');
+      if (!chk.ok) throw new HttpError(400, 'name', { why: chk.why });
+      if (await db.prepare('SELECT 1 FROM banned WHERE dev = ?1').bind(dev).first()) throw new HttpError(403, 'blocked');
+      if (!await allow(db, 'st:' + ip, 60, 36e5, now)) throw new HttpError(429, 'slow');
+      // proof of work: single use, expires in two minutes
+      if (typeof b.ch !== 'string' || typeof b.nonce !== 'string' || b.ch.length > 64 || b.nonce.length > 32) throw new HttpError(400, 'pow');
+      const ch = await db.prepare('DELETE FROM challenges WHERE id = ?1 AND exp >= ?2 RETURNING salt').bind(b.ch, now).first();
+      if (!ch || leadingZeroBits(await sha256(ch.salt + ':' + b.nonce)) < POW_BITS) throw new HttpError(400, 'pow');
+      const net = b64url(await sha256('net:' + day + ':' + ip)).slice(0, 12);
+      await db.prepare('INSERT OR IGNORE INTO plays (day, dev, name, net, started) VALUES (?1, ?2, ?3, ?4, ?5)')
+        .bind(day, dev, chk.name, net, now).run();
+      row = await getPlay(db, day, dev);
+      return out(await view(db, row, day, now, dev));
+    }
+
+    if (method === 'POST' && (route === 'next' || route === 'answer')) {
+      const i = intArg(b.i, 0, 6);
+      if (i === null) throw new HttpError(400, 'bad_index');
+      let row = await getPlay(db, day, dev);
+      if (!row) throw new HttpError(409, 'no_climb');
+      row = await settle(db, row, now);
+      const stale = row.done || row.idx !== i;
+
+      if (route === 'next') {
+        // start prompt i's clock; the prompt text is revealed only now
+        if (!stale && !row.deadline) {
+          await db.prepare('UPDATE plays SET deadline = ?1 WHERE day = ?2 AND dev = ?3 AND idx = ?4 AND deadline = 0 AND done = 0')
+            .bind(now + CLOCK, day, dev, i).run();
+          row = await getPlay(db, day, dev);
+        }
+        return out(await view(db, row, day, now, dev));
+      }
+
+      // answer
+      if (stale || !row.deadline) return out({ ok: false, why: 'stale', view: await view(db, row, day, now, dev) });
+      const final = b.final === true;
+      const raw = SAFE.clean(typeof b.guess === 'string' ? b.guess.slice(0, 200) : '').slice(0, 60);
+      if (!final && now < row.last_try + COOL) return out({ ok: false, why: 'cool' });
+      const p = P[orderFor(day)[i]];
+      const hit = raw ? match(p, raw) : null;
+      if (hit && hit.e) {
+        if (!await lock(db, row, i, { c: hit.e.name, t: hit.e.tier, h: hit.how, r: raw }, now)) {
+          return out({ ok: false, why: 'stale', view: await view(db, await getPlay(db, day, dev), day, now, dev) });
+        }
+        return out({ ok: true, view: await view(db, await getPlay(db, day, dev), day, now, dev) });
+      }
+      if (final) {
+        // time's up: whatever was typed didn't count, so it's a miss (only once the clock has really run down)
+        if (now < row.deadline - 1000) throw new HttpError(400, 'early');
+        await lock(db, row, i, { c: '', t: 0, h: 'miss', r: raw }, now);
+        return out({ ok: true, view: await view(db, await getPlay(db, day, dev), day, now, dev) });
+      }
+      if (!raw) return out({ ok: false, why: 'empty' });
+      await db.prepare('UPDATE plays SET last_try = ?1 WHERE day = ?2 AND dev = ?3 AND idx = ?4').bind(now, day, dev, i).run();
+      return out({ ok: false, why: hit && hit.amb ? 'amb' : 'no', raw });
+    }
+
+    throw new HttpError(404, 'not_found');
+  } catch (e) {
+    if (e instanceof HttpError) return json({ error: e.code, ...(e.extra || {}) }, e.status, setCookie ? { 'Set-Cookie': setCookie } : {});
+    console.error('api error', e && e.stack || e);
+    return json({ error: 'server' }, 500);
+  }
+}
