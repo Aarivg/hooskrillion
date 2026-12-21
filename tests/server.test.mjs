@@ -14,7 +14,7 @@ const gem = (i) => prompt(i).list.find((e) => e.tier === 5).name;
 const common = (i) => prompt(i).list.find((e) => e.tier === 1).name;
 const ALL_ANSWERS = P.flatMap((p) => p.list.map((e) => e.name)).filter((n) => n.length >= 10);
 
-function world() {
+function world(limits) {
   const env = { DB: memoryD1() }, clock = { t: T0 };
   async function call({ method = 'GET', path, body, cookie, origin = ORIGIN, ip = '203.0.113.7', ctype = 'application/json', raw }) {
     const headers = new Headers({ 'CF-Connecting-IP': ip });
@@ -22,7 +22,7 @@ function world() {
     if (method === 'POST') { if (origin) headers.set('Origin', origin); if (ctype) headers.set('Content-Type', ctype); }
     const init = { method, headers };
     if (method === 'POST') init.body = raw !== undefined ? raw : JSON.stringify(body || {});
-    const res = await handle(new Request(`${ORIGIN}/api/${path}`, init), env, { now: () => clock.t });
+    const res = await handle(new Request(`${ORIGIN}/api/${path}`, init), env, { now: () => clock.t, limits });
     const sc = res.headers.get('Set-Cookie');
     return { status: res.status, data: await res.json(), setCookie: sc, headers: res.headers };
   }
@@ -209,9 +209,9 @@ test('names are checked on the server too', async () => {
 });
 
 test('a network that floods new climbs gets slowed down', async () => {
-  const w = world();
+  const w = world({ start: 20 });
   let blocked = 0;
-  for (let k = 0; k < 64; k++) {
+  for (let k = 0; k < 24; k++) {
     const p = w.player('198.51.100.9');
     await p.get('state');
     const r = await p.post('start', { name: 'Bot', ...(await p.solve()) });

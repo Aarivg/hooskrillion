@@ -6,7 +6,7 @@
 - **The server scores everything.** Each answer is matched and scored server-side. The browser never sends a score, so there is nothing to forge.
 - **The server keeps the clock.** Each prompt has a 25-second deadline plus 1.5 s for network lag. Late answers are misses, and reloading the page doesn't stop the clock.
 - **One climb per browser per day.** A random 256-bit id lives in an `HttpOnly; Secure; SameSite=Strict` `__Host-` cookie that scripts can't read. The database stores only a hash of it. Each step is a compare-and-swap on (day, device, prompt), so replays and racing requests can't count twice.
-- **Flood protection.** Starting a climb needs a single-use proof-of-work (a second or two on a phone). New climbs are capped per network per hour. Wrong guesses are rate limited on the server.
+- **Flood protection.** Starting a climb needs a single-use proof-of-work (a second or two on a phone). New climbs are capped per network per hour (set high, because campus Wi-Fi shares addresses). Wrong guesses are rate limited on the server.
 - **Requests.** Moves are accepted only as same-origin JSON POSTs with small bodies, which blocks CSRF and cross-site posts. Responses are `no-store`.
 - **Names.** The profanity, slur, link and reserved-name filter runs again on the server.
 - **Page hardening.** Strict CSP (no inline scripts, no outside scripts except GoatCounter), `frame-ancestors 'none'`, HSTS, `nosniff`, COOP/CORP and a locked-down Permissions-Policy.

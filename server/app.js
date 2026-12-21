@@ -22,6 +22,9 @@ export const CLOCK = 25000;        // ms per prompt
 export const GRACE = 1500;         // network slack after the clock hits zero
 export const COOL = 700;           // ms between wrong guesses
 export const POW_BITS = 18;        // ~260k hashes: a second or two on a phone, a real cost to a script
+// per network per hour. Generous on purpose: much of campus Wi-Fi shares a few public addresses,
+// and the proof of work already makes floods expensive.
+export const LIMITS = { start: 1000, challenge: 2000 };
 const TZ = 'America/New_York';     // the day rolls over at midnight in Charlottesville
 const LAUNCH = Date.UTC(2026, 11, 21);
 const COOKIE = '__Host-hk';
@@ -176,6 +179,7 @@ const intArg = (v, lo, hi) => (Number.isInteger(v) && v >= lo && v <= hi ? v : n
 
 export async function handle(request, env, opts = {}) {
   const now = opts.now ? opts.now() : Date.now();
+  const lim = { ...LIMITS, ...(opts.limits || {}) };   // tests can lower these
   const url = new URL(request.url);
   const route = url.pathname.replace(/^\/api\/?/, '').replace(/\/$/, '');
   const method = request.method;
@@ -207,7 +211,7 @@ export async function handle(request, env, opts = {}) {
     if (method === 'GET' && route === 'board') return out(await board(db, day, dev));
 
     if (method === 'POST' && route === 'challenge') {
-      if (!await allow(db, 'ch:' + ip, 120, 36e5, now)) throw new HttpError(429, 'slow');
+      if (!await allow(db, 'ch:' + ip, lim.challenge, 36e5, now)) throw new HttpError(429, 'slow');
       const id = randomToken(), salt = randomToken();
       if (Math.random() < 0.05) await db.batch([
         db.prepare('DELETE FROM challenges WHERE exp < ?1').bind(now),
@@ -224,7 +228,7 @@ export async function handle(request, env, opts = {}) {
       const chk = SAFE.check(typeof b.name === 'string' ? b.name.slice(0, 64) : '');
       if (!chk.ok) throw new HttpError(400, 'name', { why: chk.why });
       if (await db.prepare('SELECT 1 FROM banned WHERE dev = ?1').bind(dev).first()) throw new HttpError(403, 'blocked');
-      if (!await allow(db, 'st:' + ip, 60, 36e5, now)) throw new HttpError(429, 'slow');
+      if (!await allow(db, 'st:' + ip, lim.start, 36e5, now)) throw new HttpError(429, 'slow');
       // proof of work: single use, expires in two minutes
       if (typeof b.ch !== 'string' || typeof b.nonce !== 'string' || b.ch.length > 64 || b.nonce.length > 32) throw new HttpError(400, 'pow');
       const ch = await db.prepare('DELETE FROM challenges WHERE id = ?1 AND exp >= ?2 RETURNING salt').bind(b.ch, now).first();
