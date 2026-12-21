@@ -14,6 +14,8 @@ if(prev&&prev.v===3&&prev.done){$('startBtn').firstChild.textContent='See todayâ
 else if(prev&&prev.v===3&&prev.picks&&prev.picks.length){$('startBtn').firstChild.textContent='Resume todayâ€™s climb '}
 else owlAt(0);
 
+renderHomeStreak();
+
 // New day, new set: a page left open past midnight reloads into the new puzzle (never mid-climb).
 setInterval(()=>{
   const playing=$('play')&&$('play').style.display==='block';

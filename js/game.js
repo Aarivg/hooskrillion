@@ -22,7 +22,7 @@ async function begin(){
   if(S&&S.done)return finish();
   // one game a day: everyone gets today's 7 prompts, and nothing else
   if(!S){S={v:3,d:TODAY,name:chk.name,order:TODAY_ORDER,picks:[],done:false,endAt:0};save()}
-  if(!S.picks.length)track('climb-start','Started today’s climb');
+  if(!S.picks.length){track('climb-start','Started today’s climb');track(playerStats().before?'player-returning':'player-new',playerStats().before?'Returning player':'First-time player')}
   mount('tplPlay','play');wirePlay();show('play');meter(total());ask();
 }
 function wirePlay(){
@@ -89,13 +89,14 @@ function answerKey(p,mine){
 async function finish(){
   const fresh=!S.done;
   clearInterval(timer);S.done=true;save();
-  if(fresh)track('climb-finish','Finished today’s climb');
+  if(fresh){track('climb-finish','Finished today’s climb');const st=playerStats().streak;if([2,3,5,7,14,30,50,100].includes(st))track('streak-'+st,st+'-day streak')}
   mount('tplDone','done');wireDone();show('done');
   const pts=total();meter(pts);
   $('dTitle').textContent=`Hooskrillion #${DAYNUM} · ${fmtDate}`;
   nextIn();clearInterval(nextTimer);nextTimer=setInterval(nextIn,30000);
   $('dTotal').textContent=pts+' pts';
   $('dFt').textContent=`Your Hoo climbed ${(Math.min(1,pts/700)*77).toFixed(1)} of 77 ft up the Rotunda.`;
+  renderStats();
   const ul=$('dList');ul.textContent='';
   S.picks.forEach((x,i)=>{const p=P[S.order[i]],T=TIERS[x.tier];
     const li=document.createElement('li');const det=document.createElement('details');const sm=document.createElement('summary');

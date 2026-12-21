@@ -96,4 +96,10 @@ label{display:block;font-size:14px;color:var(--dim);margin-bottom:6px}
 .next{margin:14px 0 0;text-align:center;color:var(--ink);font-size:15px}
 #copied{font-size:13px;color:var(--dim);min-height:1.2em;margin:8px 0 0}
 #shareBox{white-space:pre;font-size:14px;background:#070d22;border:2px solid var(--line);border-radius:6px;padding:10px;margin-top:10px;overflow-x:auto;display:none}
-footer{margin-top:16px;font-size:13px;color:var(--dim);text-align:center;text-shadow:0 1px 2px #000}
+.pstats{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin:14px 0 4px}
+.pstats div{background:#0a1128;border-radius:6px;padding:8px;text-align:center}
+.pstats b{display:block;font-size:24px;line-height:1.1;color:var(--ink)}
+.pstats span{font-size:13px;color:var(--dim)}
+.streak{margin:10px 0 0;text-align:center;color:var(--orange2);font-size:14px;min-height:0}
+.streak:empty{display:none}
+.fine{margin:10px 0 0;font-size:13px;color:var(--dim)}

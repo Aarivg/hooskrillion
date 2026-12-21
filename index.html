@@ -113,6 +113,7 @@
     <p>Valid answers only, and the rarer the better. Every point lifts your Hoo up the Rotunda: 700 points reaches the top, 77 ft up.</p>
     <p>One climb per person per day: the same 7 prompts for everyone, new set at midnight. Every accepted answer for each prompt is revealed after your seventh answer.</p>
     <div class="ladder" id="ladder"></div>
+    <p class="fine">Unofficial fan game, not affiliated with the University of Virginia. Inspired by Krillion and Berkrillion. Your progress and streak are saved on this device; visits are counted anonymously.</p>
   </div>
 </header>
 
@@ -132,6 +133,7 @@
       <p id="nameErr" role="alert"></p>
       <button class="go px" id="startBtn">Start today's climb <span class="kbd">Enter</span></button>
       <span class="stamp" id="stamp"></span>
+      <p class="streak" id="homeStreak"></p>
     </div>
   </section>
 
@@ -167,6 +169,7 @@
   <div class="top"><span class="px" id="dTitle"></span><span id="dMode"></span></div>
   <div class="total px" id="dTotal"></div>
   <div id="dFt"></div>
+  <div class="pstats" id="pStats"></div>
   <p class="reveal">Tap a prompt to see every accepted answer.</p>
   <ul class="res" id="dList"></ul>
   <div class="btns">
@@ -178,7 +181,6 @@
 </div>
 </template>
 
-<footer>Unofficial fan game, not affiliated with the University of Virginia. Inspired by Krillion and Berkrillion. Anonymous visit counts, no cookies.</footer>
 </div>
 
 <!-- build:js -->
@@ -194,6 +196,7 @@
 <script src="js/safety.js"></script>
 <script src="js/scene.js"></script>
 <script src="js/analytics.js"></script>
+<script src="js/history.js"></script>
 <script src="js/leaderboard.js"></script>
 <script src="js/game.js"></script>
 <script src="js/main.js"></script>
