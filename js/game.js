@@ -1,131 +1,160 @@
-/* Game loop: 25-second clock that survives reloads, retries until time runs out,
- * per-answer reveal (no spoilers), and the full answer key after prompt 7. */
-const main=$('main'),SK='hk3:'+TODAY;
-let S=null,timer=null,cool=0;
-const total=()=>S.picks.reduce((t,x)=>t+TIERS[x.tier].p,0);
-function save(){LS.set(SK,S)}
+/* Game screens. The server holds the answers, the clock and the score; this file shows what the
+ * server says and sends what the player types. Nothing here can change a score. */
+const main=$('main');
+let V=null,timer=null,busy=false,cool=0,dayEndsAt=0,nextTimer=null;
 function show(id){for(const el of main.children)el.style.display=el.id===id?'block':'none'}
 function mount(tpl,id){if(!$(id))main.append($(tpl).content.cloneNode(true))}
+const fmtDay=d=>{const[y,m,dd]=d.split('-').map(Number);return new Date(y,m-1,dd).toLocaleDateString('en-US',{weekday:'short',month:'short',day:'numeric'})};
+const say=c=>({slow:'Too many tries from your network right now. Wait a minute, then try again.',
+  blocked:'This browser can’t start a climb.',pow:'Couldn’t check your browser. Try again.',
+  offline:'Can’t reach the server. Check your connection and try again.'})[c]||'Something went wrong. Try again.';
+function setView(v){V=v;if(v&&typeof v.nextIn==='number')dayEndsAt=Date.now()+v.nextIn}
 
+/* ---------- home ---------- */
+function home(){
+  $('lbNum').textContent='#'+V.num;
+  $('stamp').textContent=`Climb #${V.num} · Streak ${V.stats.streak}`;
+  const b=$('startBtn');
+  if(V.status==='done'){b.textContent='▲ See today’s climb ▲';meter(V.score)}
+  else if(V.status==='play'){b.textContent='▲ Resume climb ▲';meter(V.score)}
+  else{b.textContent='▲ Begin climb ▲';owlAt(0)}
+  if(V.name)$('nameIn').value=V.name;
+  $('nameIn').disabled=V.status!=='new';
+}
 async function begin(){
+  if(busy||!V)return;
   const chk=SAFE.check($('nameIn').value);
   if(!chk.ok){$('nameErr').textContent=chk.why;$('nameIn').focus();return}
   LS.set('hk:name',chk.name);
-  S=LS.get(SK);
-  if(!S||S.v!==3||S.practice){
-    S=null;
-    // already played today on another device or after clearing this browser? the server copy wins
-    await Promise.race([ready,new Promise(r=>setTimeout(r,4000))]);
-    if(db&&uid){try{const snap=await db.doc('plays/'+uid).get();const v=snap.exists?verify(snap):null;
-      if(v){const x=snap.data();S={v:3,d:TODAY,name:x.name,order:TODAY_ORDER,picks:TODAY_ORDER.map(i=>{const p=P[i],c=x.a[p.id];return{raw:c,canon:c,tier:tierOf(p,c),how:'exact'}}),done:true,posted:true};save();return finish()}}catch(e){}}
-  }
-  if(S&&S.done)return finish();
-  // one game a day: everyone gets today's 7 prompts, and nothing else
-  if(!S){S={v:3,d:TODAY,name:chk.name,order:TODAY_ORDER,picks:[],done:false,endAt:0};save()}
-  if(!S.picks.length){track('climb-start','Started today’s climb');track(playerStats().before?'player-returning':'player-new',playerStats().before?'Returning player':'First-time player')}
-  mount('tplPlay','play');wirePlay();show('play');meter(total());ask();
+  busy=true;const btn=$('startBtn'),label=btn.textContent;btn.disabled=true;$('nameErr').textContent='';
+  try{
+    if(V.status==='new'){
+      btn.textContent='Warming up…';
+      const ch=await API.post('challenge');
+      const nonce=await POW.solve(ch.salt,ch.bits);
+      setView(await API.post('start',{name:chk.name,ch:ch.id,nonce}));
+      if(V.status==='play'&&!V.picks.length){track('climb-start','Started today’s climb');track(V.stats.played?'player-returning':'player-new',V.stats.played?'Returning player':'First-time player')}
+    }else setView(await API.get('state'));
+    route();
+  }catch(e){$('nameErr').textContent=e.code==='name'&&e.data?e.data.why:say(e.code)}
+  finally{busy=false;btn.disabled=false;if(btn.textContent==='Warming up…')btn.textContent=label}
 }
+function route(){
+  if(V.status==='done')return finish();
+  if(V.status!=='play')return home();
+  mount('tplPlay','play');wirePlay();show('play');meter(V.score);
+  if(V.prompt)return ask();
+  if(!V.picks.length)return nextPrompt();
+  reveal(V.picks[V.picks.length-1]);     // between prompts after a reload: show the last answer again
+}
+async function resync(){try{setView(await API.get('state'));route()}catch(e){setTimeout(resync,2000)}}
+
+/* ---------- a prompt ---------- */
 function wirePlay(){
   if($('play').dataset.w)return;$('play').dataset.w=1;
   $('af').addEventListener('submit',e=>{e.preventDefault();submit(false)});
   $('nextBtn').addEventListener('click',next);
 }
+function dots(){
+  const d=$('dots');d.textContent='';
+  for(let k=0;k<7;k++){const x=V.picks[k],el=document.createElement('i');if(k===V.picks.length&&V.status==='play')el.className='on';if(x)el.style.background=TIERS[x.tier].c;d.append(el)}
+}
 function ask(){
-  const i=S.picks.length;if(i>=7)return finish();
-  const p=P[S.order[i]];
-  $('pnum').textContent=`Prompt ${i+1} of 7`;
-  $('dots').innerHTML=S.order.map((_,k)=>{const x=S.picks[k];return `<i class="${k===i?'on':''}" style="${x?'background:'+TIERS[x.tier].c:''}"></i>`}).join('');
-  $('q').textContent=p.q;
+  const i=V.i,P0=V.prompt;
+  $('pnum').textContent=`Prompt ${i+1} of 7`;dots();
+  $('q').textContent=P0.q;
   $('ans').style.display='none';$('af').style.display='flex';$('rej').textContent='';$('tbar').style.visibility='visible';
   const inp=$('ansIn');inp.value='';inp.disabled=false;$('subBtn').disabled=false;inp.focus();
-  // the clock survives a reload, so refreshing can't buy extra time
-  if(!S.endAt||S.endIdx!==i){S.endAt=Date.now()+25000;S.endIdx=i;save()}
-  $('tfill').className='';
-  clearInterval(timer);const tick=()=>{const ms=Math.max(0,S.endAt-Date.now());$('clock').textContent=Math.ceil(ms/1000);$('tfill').style.width=(ms/250)+'%';$('ringF').style.strokeDashoffset=(119.4*(1-ms/25000)).toFixed(1);$('ringF').classList.toggle('low',ms<6000);if(ms<6000)$('tfill').className='low';if(!ms)submit(true)};tick();timer=setInterval(tick,100);
+  const endAt=Date.now()+P0.left,full=P0.clock||25000;let fired=false;
+  $('tfill').className='';clearInterval(timer);
+  const tick=()=>{const ms=Math.max(0,endAt-Date.now());$('clock').textContent=Math.ceil(ms/1000);$('tfill').style.width=(ms/full*100)+'%';
+    $('ringF').style.strokeDashoffset=(119.4*(1-ms/full)).toFixed(1);$('ringF').classList.toggle('low',ms<6000);if(ms<6000)$('tfill').className='low';
+    if(!ms&&!fired){fired=true;clearInterval(timer);submit(true)}};
+  tick();timer=setInterval(tick,100);
 }
 function reject(msg){const r=$('rej');r.textContent=msg;r.classList.remove('shake');void r.offsetWidth;r.classList.add('shake');$('ansIn').select()}
-function submit(timeUp){
-  if(!S||S.picks.length>=7||$('ansIn').disabled)return;
-  if(!timeUp&&Date.now()<cool)return;            // brief cooldown so answers can't be machine-gunned
-  const p=P[S.order[S.picks.length]],raw=SAFE.clean($('ansIn').value).slice(0,60);
-  const m=raw?match(p,raw):null;
-  if(m&&m.e){clearInterval(timer);return lock({raw,canon:m.e.name,tier:m.e.tier,how:m.how})}
-  if(!timeUp){
-    if(!raw)return;
+async function submit(final){
+  if(!V||V.status!=='play'||!V.prompt)return;
+  if(!final&&(busy||Date.now()<cool))return;
+  const i=V.i,guess=SAFE.clean($('ansIn').value).slice(0,60);
+  if(!final&&!guess)return;
+  busy=true;$('subBtn').disabled=true;
+  if(final)$('ansIn').disabled=true;
+  try{
+    const r=await API.post('answer',{i,guess,final});
+    if(r.ok||r.why==='stale'){clearInterval(timer);setView(r.view);const x=V.picks[i];if(x)reveal(x);else route();return}
+    if(r.why==='cool')return;
     cool=Date.now()+700;
-    return reject(m&&m.amb?`“${raw}” could be more than one answer. Be more specific.`:`“${raw}” isn’t on today’s list. Try again.`);
-  }
-  clearInterval(timer);lock({raw,canon:'',tier:0,how:'miss'});
+    if(r.why!=='empty')reject(r.why==='amb'?`“${r.raw}” could be more than one answer. Be more specific.`:`“${r.raw}” isn’t on today’s list. Try again.`);
+  }catch(e){if(final)setTimeout(resync,800);else reject(say(e.code))}
+  finally{busy=false;if($('subBtn')&&V.prompt)$('subBtn').disabled=false}
 }
-function lock(r){
+function reveal(x){
+  clearInterval(timer);dots();meter(V.score);
   $('ansIn').disabled=true;$('subBtn').disabled=true;
-  S.picks.push(r);S.endAt=0;save();reveal(r);meter(total());
-}
-function reveal(r){
   $('af').style.display='none';$('rej').textContent='';$('tbar').style.visibility='hidden';
-  const T=TIERS[r.tier];const b=$('badge');b.textContent=T.n;b.style.setProperty('--tc',T.c);
+  const T=TIERS[x.tier];const b=$('badge');b.textContent=T.n;b.style.setProperty('--tc',T.c);
   $('ptsBig').textContent='';{const s=document.createElement('b');s.textContent=`+${T.p} PTS`;s.style.color=T.c;$('ptsBig').append(s,` · climb ${(T.p/700*77).toFixed(1)} ft`)}
-  $('canon').textContent=r.canon?`“${r.canon}”`:'No answer';
-  $('typed').textContent=r.how==='fuzzy'||r.how==='partial'?`Autocorrected from “${r.raw}”`:'';
+  $('canon').textContent=x.canon?`“${x.canon}”`:'No answer';
+  $('typed').textContent=x.how==='fuzzy'||x.how==='partial'?`Autocorrected from “${x.raw}”`:'';
   $('why').textContent=T.t;
-  $('nextBtn').textContent=S.picks.length>=7?'See your climb ▲':'Climb ▲';
+  $('nextBtn').textContent=V.status==='done'?'See your climb ▲':'Climb ▲';
   $('ans').style.display='block';$('nextBtn').focus();
 }
-function next(){if(S.picks.length>=7)finish();else ask()}
+function next(){if(busy)return;if(V.status==='done')finish();else nextPrompt()}
+async function nextPrompt(){
+  busy=true;
+  try{setView(await API.post('next',{i:V.i}));if(V.status==='play'&&V.prompt)ask();else if(V.status==='done')finish();else setTimeout(resync,1000)}
+  catch(e){$('rej').textContent=say(e.code);setTimeout(resync,1500)}
+  finally{busy=false}
+}
 
-/* every accepted answer, gem first, then rarest to most common */
-function answerKey(p,mine){
+/* ---------- results ---------- */
+function answerKey(k,mine){
   const wrap=document.createElement('div');wrap.className='key';
-  for(let t=5;t>=1;t--){
-    const list=p.list.filter(e=>e.tier===t);if(!list.length)continue;
+  for(const g of k.tiers){
     const row=document.createElement('div');row.className='krow';
-    const h=document.createElement('span');h.className='kt';h.style.color=TIERS[t].c;h.textContent=TIERS[t].n+' · '+TIERS[t].p;
+    const h=document.createElement('span');h.className='kt';h.style.color=TIERS[g.t].c;h.textContent=TIERS[g.t].n+' · '+TIERS[g.t].p;
     const v=document.createElement('span');
-    list.forEach((e,i)=>{if(i)v.append(' · ');if(e.name===mine){const m=document.createElement('mark');m.textContent=e.name;v.append(m)}else v.append(e.name)});
+    g.names.forEach((n,i)=>{if(i)v.append(' · ');if(n===mine){const m=document.createElement('mark');m.textContent=n;v.append(m)}else v.append(n)});
     row.append(h,v);wrap.append(row);
   }
   return wrap;
 }
-async function finish(){
-  const fresh=!S.done;
-  clearInterval(timer);S.done=true;save();
-  if(fresh){track('climb-finish','Finished today’s climb');const st=playerStats().streak;if([2,3,5,7,14,30,50,100].includes(st))track('streak-'+st,st+'-day streak')}
-  mount('tplDone','done');wireDone();show('done');
-  const pts=total();meter(pts);
-  $('dTitle').textContent=`Hooskrillion #${DAYNUM} · ${fmtDate}`;
-  nextIn();clearInterval(nextTimer);nextTimer=setInterval(nextIn,30000);
-  $('dTotal').textContent=pts+' pts';
-  $('dFt').textContent=`Your Hoo climbed ${(Math.min(1,pts/700)*77).toFixed(1)} of 77 ft up the Rotunda.`;
-  renderStats();
+function renderStats(s){
+  const box=$('pStats');box.textContent='';
+  [['Played',s.played],['Streak',s.streak],['Best streak',s.best],['Avg score',s.avg],['Best score',s.top],['Gems found',s.gems]].forEach(([l,v])=>{
+    const d=document.createElement('div');const b=document.createElement('b');b.className='px';b.textContent=v;const sp=document.createElement('span');sp.textContent=l;d.append(b,sp);box.append(d)});
+}
+let finishedOnce=false;
+function finish(){
+  clearInterval(timer);
+  if(!finishedOnce&&V.picks.length===7&&!sessionStorageSeen()){track('climb-finish','Finished today’s climb');const st=V.stats.streak;if([2,3,5,7,14,30,50,100].includes(st))track('streak-'+st,st+'-day streak')}
+  finishedOnce=true;
+  mount('tplDone','done');wireDone();show('done');meter(V.score);
+  $('dTitle').textContent=`Hooskrillion #${V.num} · ${fmtDay(V.day)}`;
+  $('dMode').textContent=V.rank?`#${V.rank} on today’s leaderboard`:'Not on today’s leaderboard';
+  $('dTotal').textContent=V.score+' pts';
+  $('dFt').textContent=`Your Hoo climbed ${(Math.min(1,V.score/700)*77).toFixed(1)} of 77 ft up the Rotunda.`;
+  renderStats(V.stats);
   const ul=$('dList');ul.textContent='';
-  S.picks.forEach((x,i)=>{const p=P[S.order[i]],T=TIERS[x.tier];
+  V.picks.forEach((x,i)=>{const T=TIERS[x.tier];
     const li=document.createElement('li');const det=document.createElement('details');const sm=document.createElement('summary');
     const sw=document.createElement('span');sw.className='sw';sw.style.background=T.c;
-    const mid=document.createElement('span');const q=document.createElement('span');q.className='qq';q.textContent=p.q;mid.append(q,x.canon||'No answer');
+    const mid=document.createElement('span');const q=document.createElement('span');q.className='qq';q.textContent=V.key[i].q;mid.append(q,x.canon||'No answer');
     const pt=document.createElement('span');pt.className='px';pt.style.color=T.c;pt.textContent=T.p;
-    sm.append(sw,mid,pt);det.append(sm,answerKey(p,x.canon));li.append(det);ul.append(li)});
-  $('dMode').textContent='';
-  if(!S.posted){
-    await Promise.race([ready,new Promise(r=>setTimeout(r,4000))]);
-    if(!db||!uid){$('dMode').textContent='Saved on this device';renderLocalLB('Your score is saved on this device. The shared leaderboard isn’t connected on this site yet.')}
-    else{
-      const a={};S.picks.forEach((x,i)=>{a[P[S.order[i]].id]=x.canon||''});
-      try{await db.doc('plays/'+uid).set({d:TODAY,uid,name:S.name||'',score:pts,a,t:Date.now()});S.posted=true;save();$('dMode').textContent='Posted to the leaderboard'}
-      catch(e){$('dMode').textContent=e&&e.code==='invalid_argument'?'View-only here, so your score stays on this device':'Couldn’t post your score';renderLocalLB('Your score couldn’t be posted, so it’s saved on this device only.')}
-    }
-  }else if(S.posted)$('dMode').textContent='Posted to the leaderboard';
+    sm.append(sw,mid,pt);det.append(sm,answerKey(V.key[i],x.canon));li.append(det);ul.append(li)});
+  nextIn();clearInterval(nextTimer);nextTimer=setInterval(nextIn,30000);
+  refreshBoard();
 }
-/* countdown to the next daily set; reload at local midnight so a new day never shows yesterday's game */
-let nextTimer=null;
+/* count a finish once per browser per day, even across reloads */
+function sessionStorageSeen(){const k='hk:fin:'+V.day;const seen=LS.get(k);if(!seen)LS.set(k,1);return!!seen}
 function nextIn(){
-  const n=new Date(),m=new Date(n.getFullYear(),n.getMonth(),n.getDate()+1),ms=m-n;
-  if(dk(n)!==TODAY)return;
-  const h=Math.floor(ms/36e5),min=Math.ceil(ms%36e5/6e4);
+  const ms=Math.max(0,dayEndsAt-Date.now()),h=Math.floor(ms/36e5),min=Math.ceil(ms%36e5/6e4);
   $('nextGame').textContent=`Next climb in ${h?h+'h ':''}${min===60?59:min}m. One set of 7 prompts a day.`;
 }
 function shareText(){
-  const pts=total();
-  return `HOOSKRILLION #${DAYNUM} · ${pts} pts\n${S.picks.map(x=>TIERS[x.tier].sq).join('')}\n${(Math.min(1,pts/700)*77).toFixed(1)} of 77 ft up the Rotunda`;
+  return `HOOSKRILLION #${V.num} · ${V.score} pts\n${V.picks.map(x=>TIERS[x.tier].sq).join('')}\n${(Math.min(1,V.score/700)*77).toFixed(1)} of 77 ft up the Rotunda\n${location.origin}`;
 }
 function wireDone(){
   if($('done').dataset.w)return;$('done').dataset.w=1;

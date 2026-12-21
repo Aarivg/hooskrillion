@@ -5,7 +5,7 @@ const SAFE={
   squash(s){return s.toLowerCase().normalize('NFKD').replace(/[\u0300-\u036f]/g,'').replace(/[0@4]/g,m=>({'0':'o','@':'a','4':'a'})[m]).replace(/[1!|]/g,'i').replace(/3/g,'e').replace(/[5$]/g,'s').replace(/7/g,'t').replace(/[^a-z]/g,'').replace(/(.)\1+/g,'$1')},
   // blocked anywhere inside a name
   hard:['fuck','fuk','fvck','phuck','fck','fuq','shit','cunt','nigg','niga','kike','chink','wetback','tranny','whore','slut','retard','molest','incest','dildo','jizz','penis','vagina','pussy','porn','bitch','bastard','twat','nazi','hitler','suicide','killyourself'],
-  // blocked only as a whole word, so Hancock, Dickinson, Essex, grape and therapist are fine
+  // blocked only as a whole word, so ordinary names and words that merely contain one (grape, therapist) are fine
   soft:['ass','arse','hoe','fag','cum','sex','anal','cock','dick','rape','rapist','spic','tits','tit','boob','boobs','coon','dyke','pedo','wank','kys','heil','crap','piss','damn','gook','homo','nuts'],
   reserved:['admin','administrator','moderator','mod','official','staff','system','support','uva','hooskrillion','krillion','berkrillion','claude','anthropic','honorcommittee'],
   clean(raw){return String(raw||'').normalize('NFKC').replace(/[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff]/g,'').replace(/\s+/g,' ').trim()},

@@ -2,9 +2,9 @@
  * Dashboard: https://hooskrillion.goatcounter.com (views, unique visitors, and the climb-start /
  * climb-finish events per day). It only loads on the public site, so local runs and the Claude
  * artifact are never counted. */
-const ANALYTICS={code:'hooskrillion',host:'aarivg.github.io'};
+const ANALYTICS={code:'hooskrillion',host:SITE.host};
 const track=(()=>{
-  const on=location.hostname===ANALYTICS.host;
+  const on=!!ANALYTICS.host&&location.hostname===ANALYTICS.host;
   if(on){
     const s=document.createElement('script');
     s.async=true;s.src='https://gc.zgo.at/count.js';
