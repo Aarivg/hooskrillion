@@ -27,7 +27,4 @@ function renderStats(){
   [['Played',s.played],['Streak',s.streak],['Best streak',s.best],['Avg score',s.avg],['Best score',s.top],['Gems found',s.gems]].forEach(([l,v])=>{
     const d=document.createElement('div');const b=document.createElement('b');b.className='px';b.textContent=v;const sp=document.createElement('span');sp.textContent=l;d.append(b,sp);box.append(d)});
 }
-function renderHomeStreak(){
-  const s=playerStats(),el=$('homeStreak');if(!el)return;
-  el.textContent=s.streak>1?`${s.streak}-day streak. Keep it going.`:s.played?`${s.played} climb${s.played>1?'s':''} so far.`:'';
-}
+function renderHomeStreak(){$('stamp').textContent=`Climb #${DAYNUM} · Streak ${playerStats().streak}`}

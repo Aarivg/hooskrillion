@@ -10,8 +10,8 @@ $('startBtn').addEventListener('click',()=>begin(false));
 $('nameIn').addEventListener('keydown',e=>{if(e.key==='Enter')begin(false)});
 document.addEventListener('keydown',e=>{if(e.key==='Enter'&&$('ans')&&$('ans').style.display==='block'&&document.activeElement!==$('nextBtn')){e.preventDefault();next()}});
 const prev=LS.get(SK);
-if(prev&&prev.v===3&&prev.done){$('startBtn').firstChild.textContent='See today’s climb ';meter(prev.picks.reduce((t,x)=>t+TIERS[x.tier].p,0))}
-else if(prev&&prev.v===3&&prev.picks&&prev.picks.length){$('startBtn').firstChild.textContent='Resume today’s climb '}
+if(prev&&prev.v===3&&prev.done){$('startBtn').textContent='▲ See today’s climb ▲';meter(prev.picks.reduce((t,x)=>t+TIERS[x.tier].p,0))}
+else if(prev&&prev.v===3&&prev.picks&&prev.picks.length){$('startBtn').textContent='▲ Resume climb ▲'}
 else owlAt(0);
 
 renderHomeStreak();

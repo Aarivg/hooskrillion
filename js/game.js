@@ -36,12 +36,12 @@ function ask(){
   $('pnum').textContent=`Prompt ${i+1} of 7`;
   $('dots').innerHTML=S.order.map((_,k)=>{const x=S.picks[k];return `<i class="${k===i?'on':''}" style="${x?'background:'+TIERS[x.tier].c:''}"></i>`}).join('');
   $('q').textContent=p.q;
-  $('ans').style.display='none';$('af').style.display='flex';$('rej').textContent='';
+  $('ans').style.display='none';$('af').style.display='flex';$('rej').textContent='';$('tbar').style.visibility='visible';
   const inp=$('ansIn');inp.value='';inp.disabled=false;$('subBtn').disabled=false;inp.focus();
   // the clock survives a reload, so refreshing can't buy extra time
   if(!S.endAt||S.endIdx!==i){S.endAt=Date.now()+25000;S.endIdx=i;save()}
   $('tfill').className='';
-  clearInterval(timer);const tick=()=>{const ms=Math.max(0,S.endAt-Date.now());$('clock').textContent=Math.ceil(ms/1000);$('tfill').style.width=(ms/250)+'%';if(ms<6000)$('tfill').className='low';if(!ms)submit(true)};tick();timer=setInterval(tick,100);
+  clearInterval(timer);const tick=()=>{const ms=Math.max(0,S.endAt-Date.now());$('clock').textContent=Math.ceil(ms/1000);$('tfill').style.width=(ms/250)+'%';$('ringF').style.strokeDashoffset=(119.4*(1-ms/25000)).toFixed(1);$('ringF').classList.toggle('low',ms<6000);if(ms<6000)$('tfill').className='low';if(!ms)submit(true)};tick();timer=setInterval(tick,100);
 }
 function reject(msg){const r=$('rej');r.textContent=msg;r.classList.remove('shake');void r.offsetWidth;r.classList.add('shake');$('ansIn').select()}
 function submit(timeUp){
@@ -62,13 +62,13 @@ function lock(r){
   S.picks.push(r);S.endAt=0;save();reveal(r);meter(total());
 }
 function reveal(r){
-  $('af').style.display='none';$('rej').textContent='';
-  const T=TIERS[r.tier];const b=$('badge');b.textContent=T.n;b.style.background=T.c;
-  $('ptsBig').textContent='+'+T.p;$('ptsBig').style.color=T.c;
-  $('canon').textContent=r.canon||'No answer';
+  $('af').style.display='none';$('rej').textContent='';$('tbar').style.visibility='hidden';
+  const T=TIERS[r.tier];const b=$('badge');b.textContent=T.n;b.style.setProperty('--tc',T.c);
+  $('ptsBig').textContent='';{const s=document.createElement('b');s.textContent=`+${T.p} PTS`;s.style.color=T.c;$('ptsBig').append(s,` · climb ${(T.p/700*77).toFixed(1)} ft`)}
+  $('canon').textContent=r.canon?`“${r.canon}”`:'No answer';
   $('typed').textContent=r.how==='fuzzy'||r.how==='partial'?`Autocorrected from “${r.raw}”`:'';
   $('why').textContent=T.t;
-  $('nextBtn').firstChild.textContent=S.picks.length>=7?'See your climb ':'Next prompt ';
+  $('nextBtn').textContent=S.picks.length>=7?'See your climb ▲':'Climb ▲';
   $('ans').style.display='block';$('nextBtn').focus();
 }
 function next(){if(S.picks.length>=7)finish();else ask()}
