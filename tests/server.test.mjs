@@ -1,0 +1,241 @@
+// The game server, end to end, against an in-memory database. Honest play first, then attacks.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { handle, orderFor, dayKey, CLOCK, GRACE } from '../server/app.js';
+import { P, TIERS } from '../server/bank.gen.js';
+import { memoryD1 } from './d1.mjs';
+
+const ORIGIN = 'https://hooskrillion.test';
+const T0 = Date.parse('2026-12-21T17:00:00Z');   // noon in Charlottesville, launch day
+const DAY = dayKey(T0);
+const prompt = (i) => P[orderFor(DAY)[i]];
+const gem = (i) => prompt(i).list.find((e) => e.tier === 5).name;
+const common = (i) => prompt(i).list.find((e) => e.tier === 1).name;
+const ALL_ANSWERS = P.flatMap((p) => p.list.map((e) => e.name)).filter((n) => n.length >= 10);
+
+function world() {
+  const env = { DB: memoryD1() }, clock = { t: T0 };
+  async function call({ method = 'GET', path, body, cookie, origin = ORIGIN, ip = '203.0.113.7', ctype = 'application/json', raw }) {
+    const headers = new Headers({ 'CF-Connecting-IP': ip });
+    if (cookie) headers.set('Cookie', cookie);
+    if (method === 'POST') { if (origin) headers.set('Origin', origin); if (ctype) headers.set('Content-Type', ctype); }
+    const init = { method, headers };
+    if (method === 'POST') init.body = raw !== undefined ? raw : JSON.stringify(body || {});
+    const res = await handle(new Request(`${ORIGIN}/api/${path}`, init), env, { now: () => clock.t });
+    const sc = res.headers.get('Set-Cookie');
+    return { status: res.status, data: await res.json(), setCookie: sc, headers: res.headers };
+  }
+  function player(ip = '203.0.113.7') {
+    let cookie = null;
+    const p = {
+      async req(o) { const r = await call({ ...o, cookie, ip }); if (r.setCookie) cookie = r.setCookie.split(';')[0]; return r; },
+      get: (path) => p.req({ path }),
+      post: (path, body, extra = {}) => p.req({ method: 'POST', path, body, ...extra }),
+      async solve() {
+        const ch = (await p.post('challenge')).data;
+        for (let n = 0; ; n++) { const h = createHash('sha256').update(`${ch.salt}:${n}`).digest(); if (lz(h) >= ch.bits) return { ch: ch.id, nonce: String(n) }; }
+      },
+      async start(name = 'Wahoo Tester') { await p.get('state'); return p.post('start', { name, ...(await p.solve()) }); },
+      get cookie() { return cookie; },
+    };
+    return p;
+  }
+  return { env, clock, call, player };
+}
+const lz = (b) => { let n = 0; for (const x of b) { if (!x) { n += 8; continue; } return n + Math.clz32(x) - 24; } return n; };
+
+async function climb(w, p, pickFor = gem) {
+  for (let i = 0; i < 7; i++) {
+    const n = await p.post('next', { i });
+    assert.equal(n.data.prompt.q, prompt(i).q);
+    w.clock.t += 2000;
+    const a = await p.post('answer', { i, guess: pickFor(i) });
+    assert.equal(a.data.ok, true, `prompt ${i}`);
+    w.clock.t += 1000;
+  }
+}
+
+test('an honest climb: prompts one at a time, server scoring, answer key only at the end', async () => {
+  const w = world(), p = w.player();
+  const s0 = await p.get('state');
+  assert.equal(s0.status, 200);
+  assert.equal(s0.data.status, 'new');
+  assert.match(s0.setCookie, /^__Host-hk=[A-Za-z0-9_-]{43}; Path=\/; Secure; HttpOnly; SameSite=Strict/);
+
+  const st = await p.start('Wahoo Tester');
+  assert.equal(st.data.status, 'play');
+  assert.equal(st.data.prompt, null, 'no prompt text until its clock starts');
+
+  const n0 = await p.post('next', { i: 0 });
+  assert.equal(n0.data.prompt.q, prompt(0).q);
+  assert.equal(n0.data.prompt.left, CLOCK);
+  const body = JSON.stringify(n0.data);
+  for (const a of ALL_ANSWERS) assert.ok(!body.includes(a), `answer "${a}" leaked mid-climb`);
+  assert.ok(!('key' in n0.data));
+
+  w.clock.t += 3000;
+  const wrong = await p.post('answer', { i: 0, guess: 'definitely not an answer zz' });
+  assert.deepEqual([wrong.data.ok, wrong.data.why], [false, 'no']);
+  w.clock.t += 800;
+  const right = await p.post('answer', { i: 0, guess: gem(0) });
+  assert.equal(right.data.ok, true);
+  assert.equal(right.data.view.picks[0].tier, 5);
+  assert.equal(right.data.view.score, 100);
+  assert.equal(right.data.view.prompt, null);
+
+  for (let i = 1; i < 7; i++) {
+    await p.post('next', { i }); w.clock.t += 1000;
+    assert.equal((await p.post('answer', { i, guess: common(i) })).data.ok, true);
+  }
+  const done = await p.get('state');
+  assert.equal(done.data.status, 'done');
+  assert.equal(done.data.score, 100 + 6 * TIERS[1].p);
+  assert.equal(done.data.key.length, 7);
+  assert.ok(done.data.key[0].tiers.find((g) => g.t === 5).names.includes(gem(0)));
+  assert.equal(done.data.rank, 1);
+  assert.equal(done.data.stats.played, 1);
+
+  const b = await p.get('board');
+  assert.deepEqual(b.data.rows, [{ rank: 1, name: 'Wahoo Tester', score: 160, me: true }]);
+  assert.ok(!JSON.stringify(b.data).includes(p.cookie.split('=')[1]), 'device token never echoed');
+});
+
+test('one climb a day: starting again just returns the finished climb', async () => {
+  const w = world(), p = w.player();
+  await p.start(); await climb(w, p);
+  const again = await p.post('start', { name: 'Second Try', ...(await p.solve()) });
+  assert.equal(again.data.status, 'done');
+  assert.equal(again.data.name, 'Wahoo Tester');
+  assert.equal(again.data.score, 700);
+});
+
+test('the server clock wins: late answers are misses, early "time up" is refused', async () => {
+  const w = world(), p = w.player();
+  await p.start(); await p.post('next', { i: 0 });
+  w.clock.t += 5000;
+  assert.equal((await p.post('answer', { i: 0, guess: '', final: true })).status, 400);   // clock not run down
+  w.clock.t += CLOCK + GRACE;                                                               // now well past the deadline
+  const late = await p.post('answer', { i: 0, guess: gem(0) });
+  assert.equal(late.data.ok, false);
+  assert.equal(late.data.view.picks[0].tier, 0, 'a gem typed late scores nothing');
+  // a reload doesn't buy time either: the clock keeps running while the page is gone
+  await p.post('next', { i: 1 });
+  w.clock.t += CLOCK + GRACE + 1;
+  const s = await p.get('state');
+  assert.equal(s.data.picks[1].tier, 0);
+  assert.equal(s.data.i, 2);
+});
+
+test('typing at the buzzer still counts if it lands inside the grace window', async () => {
+  const w = world(), p = w.player();
+  await p.start(); await p.post('next', { i: 0 });
+  w.clock.t += CLOCK + 400;
+  const r = await p.post('answer', { i: 0, guess: gem(0), final: true });
+  assert.equal(r.data.ok, true);
+  assert.equal(r.data.view.picks[0].tier, 5);
+});
+
+test('wrong guesses are rate limited on the server', async () => {
+  const w = world(), p = w.player();
+  await p.start(); await p.post('next', { i: 0 });
+  await p.post('answer', { i: 0, guess: 'nope nope nope' });
+  w.clock.t += 100;
+  const fast = await p.post('answer', { i: 0, guess: gem(0) });
+  assert.equal(fast.data.why, 'cool');
+  w.clock.t += 700;
+  assert.equal((await p.post('answer', { i: 0, guess: gem(0) })).data.ok, true);
+});
+
+test('replays and races can never count an answer twice', async () => {
+  const w = world(), p = w.player();
+  await p.start(); await p.post('next', { i: 0 });
+  const both = await Promise.all([p.post('answer', { i: 0, guess: gem(0) }), p.post('answer', { i: 0, guess: gem(0) })]);
+  assert.equal(both.filter((r) => r.data.ok).length, 1);
+  const replay = await p.post('answer', { i: 0, guess: gem(0) });
+  assert.equal(replay.data.why, 'stale');
+  const s = await p.get('state');
+  assert.equal(s.data.score, 100);
+  assert.equal(s.data.picks.length, 1);
+  assert.equal((await p.post('answer', { i: 5, guess: gem(5) })).data.why, 'stale', 'cannot answer ahead');
+  assert.equal((await p.post('answer', { i: 99, guess: 'x' })).status, 400);
+  assert.equal((await p.post('answer', { i: '0', guess: 'x' })).status, 400);
+});
+
+test('requests from other sites, odd content types and oversized bodies are refused', async () => {
+  const w = world(), p = w.player();
+  await p.get('state');
+  assert.equal((await p.post('challenge', {}, { origin: 'https://evil.example' })).status, 403);
+  assert.equal((await p.post('challenge', {}, { origin: null })).status, 403);
+  assert.equal((await p.post('challenge', {}, { ctype: 'text/plain' })).status, 415);
+  assert.equal((await p.post('start', null, { raw: 'x'.repeat(5000) })).status, 413);
+  assert.equal((await p.post('start', null, { raw: '{not json' })).status, 400);
+  assert.equal((await p.post('start', null, { raw: '[1,2]' })).status, 400);
+  assert.equal((await p.req({ method: 'PUT', path: 'state' })).status, 405);
+  assert.equal((await p.get('../../etc/passwd')).status, 404);
+  const r = await p.get('state');
+  assert.equal(r.headers.get('Cache-Control'), 'no-store');
+  assert.match(r.headers.get('Content-Security-Policy'), /frame-ancestors 'none'/);
+});
+
+test('proof of work is required, single use and expires', async () => {
+  const w = world(), p = w.player();
+  await p.get('state');
+  assert.equal((await p.post('start', { name: 'x x' })).data.error, 'pow');
+  const ch = (await p.post('challenge')).data;
+  assert.equal((await p.post('start', { name: 'Hoo', ch: ch.id, nonce: '1' })).data.error, 'pow', 'wrong nonce');
+  assert.equal((await p.post('start', { name: 'Hoo', ch: ch.id, nonce: '1' })).data.error, 'pow', 'challenge used up');
+  const sol = await p.solve();
+  w.clock.t += 121000;
+  assert.equal((await p.post('start', { name: 'Hoo', ...sol })).data.error, 'pow', 'expired');
+  const fresh = await p.solve();
+  assert.equal((await p.post('start', { name: 'Hoo', ...fresh })).data.status, 'play');
+});
+
+test('names are checked on the server too', async () => {
+  const w = world(), p = w.player();
+  for (const bad of ['f.u.c.k', 'admin', 'visit www.site.com', '<script>', 'x'.repeat(40)]) {
+    await p.get('state');
+    const r = await p.post('start', { name: bad, ...(await p.solve()) });
+    assert.equal(r.status, 400, bad);
+    assert.equal(r.data.error, 'name');
+  }
+  const ok = await p.post('start', { name: '  Hoo   Fan ', ...(await p.solve()) });
+  assert.equal(ok.data.name, 'Hoo Fan');
+  const blank = w.player();
+  await blank.start('');
+  await climb(w, blank, common);
+  assert.ok((await blank.get('board')).data.rows.some((r) => r.name === 'Anonymous Hoo'));
+});
+
+test('a network that floods new climbs gets slowed down', async () => {
+  const w = world();
+  let blocked = 0;
+  for (let k = 0; k < 64; k++) {
+    const p = w.player('198.51.100.9');
+    await p.get('state');
+    const r = await p.post('start', { name: 'Bot', ...(await p.solve()) });
+    if (r.status === 429) blocked++;
+  }
+  assert.ok(blocked >= 3, `blocked ${blocked}`);
+  const other = w.player('192.0.2.44');
+  assert.equal((await other.start()).data.status, 'play', 'other networks unaffected');
+});
+
+test('hidden and banned climbs drop off the board; a forged cookie is just a new player', async () => {
+  const w = world(), a = w.player(), b = w.player();
+  await a.start('Alpha'); await climb(w, a);
+  await b.start('Bravo'); await climb(w, b, common);
+  assert.equal((await a.get('board')).data.count, 2);
+  w.env.DB.raw.prepare("UPDATE plays SET hidden = 1 WHERE name = 'Alpha'").run();
+  assert.deepEqual((await b.get('board')).data.rows.map((r) => r.name), ['Bravo']);
+  const bravoDev = w.env.DB.raw.prepare("SELECT dev FROM plays WHERE name = 'Bravo'").get().dev;
+  w.env.DB.raw.prepare('INSERT INTO banned (dev, note) VALUES (?, ?)').run(bravoDev, 'test');
+  assert.equal((await b.get('board')).data.count, 0);
+
+  const r = await w.call({ path: 'state', cookie: '__Host-hk=../../../../not-a-real-token' });
+  assert.equal(r.data.status, 'new');
+  assert.ok(r.setCookie);
+  assert.equal(w.env.DB.raw.prepare('SELECT COUNT(*) AS n FROM plays WHERE dev LIKE ?').get('%' + a.cookie.split('=')[1] + '%').n, 0,
+    'raw device tokens are never stored');
+});
