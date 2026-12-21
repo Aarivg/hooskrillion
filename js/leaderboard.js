@@ -37,10 +37,24 @@ function renderLB(){
     ol.append(li)});
   $('lbNote').textContent=rows.length?`${rows.length} climber${rows.length>1?'s':''} today`:'No climbers yet today. Be the first.';
 }
+/* Firebase connection for hosts outside Claude: anonymous sign-in gives each browser a stable id,
+ * and Firestore's compat API matches the calls this file already makes (collection, where,
+ * onSnapshot, doc, get, set). The rules in firebase/firestore.rules allow one entry per id per day. */
+const loadScript=src=>new Promise((ok,no)=>{const s=document.createElement('script');s.src=src;s.onload=ok;s.onerror=no;document.head.append(s)});
+async function connectFirebase(){
+  try{
+    const v='10.12.2',base=`https://www.gstatic.com/firebasejs/${v}/`;
+    for(const f of ['firebase-app-compat.js','firebase-auth-compat.js','firebase-firestore-compat.js'])await loadScript(base+f);
+    const app=firebase.apps.length?firebase.app():firebase.initializeApp(FIREBASE_CONFIG);
+    const cred=await app.auth().signInAnonymously();
+    uid=cred.user.uid;db=app.firestore();
+  }catch(e){db=null;uid=null}
+}
 const ready=(async()=>{
   try{usr=await window.claude?.use?.('user')}catch(e){usr=null}
   if(usr){try{uid=await usr.id()}catch(e){uid=null}try{isOwner=!!(await usr.isOwner())}catch(e){}}
   try{db=await window.claude?.use?.('db')}catch(e){db=null}
+  if(!db&&FIREBASE_CONFIG)await connectFirebase();
   if(!db){renderLocalLB('Your score is saved on this device. The shared leaderboard isn’t connected on this site yet.');return}
   const to=setTimeout(()=>{if(!dbReady)$('lbNote').textContent="Can't reach today's leaderboard yet…"},10000);
   try{
