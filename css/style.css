@@ -16,7 +16,7 @@ button,input{font:inherit}
 #app{position:relative;z-index:1;min-height:100%;display:flex;flex-direction:column;align-items:center;padding:16px 16px 22px}
 header{text-align:center;margin-top:clamp(8px,4vh,40px)}
 h1{margin:0;font-size:clamp(40px,9vw,92px);line-height:1;color:var(--orange);letter-spacing:.02em;text-shadow:0 4px 0 #6b2f05,0 0 30px #f07a1255}
-.sub{margin:6px 0 0;color:var(--dim);font-size:15px}
+.sub{margin:6px 0 0;color:var(--ink);font-size:15px;text-shadow:0 1px 2px #000,0 0 14px #0b1430,0 0 6px #0b1430}
 .htp{margin-top:10px;background:#0d1530cc;border:2px solid var(--line);color:var(--ink);padding:6px 14px;border-radius:6px;cursor:pointer;min-height:40px}
 .htp:focus-visible,button:focus-visible,input:focus-visible{outline:3px solid var(--orange2);outline-offset:2px}
 #rules{max-width:440px;margin:10px auto 0;background:var(--panel);border:2px solid var(--line);border-radius:8px;padding:14px 16px;text-align:left;font-size:15px}
