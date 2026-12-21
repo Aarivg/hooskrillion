@@ -107,11 +107,11 @@ async function finish(){
   $('dMode').textContent='';
   if(!S.posted){
     await Promise.race([ready,new Promise(r=>setTimeout(r,4000))]);
-    if(!db||!uid){$('dMode').textContent='Saved on this device'}
+    if(!db||!uid){$('dMode').textContent='Saved on this device';renderLocalLB('Your score is saved on this device. The shared leaderboard isn’t connected on this site yet.')}
     else{
       const a={};S.picks.forEach((x,i)=>{a[P[S.order[i]].id]=x.canon||''});
       try{await db.doc('plays/'+uid).set({d:TODAY,uid,name:S.name||'',score:pts,a,t:Date.now()});S.posted=true;save();$('dMode').textContent='Posted to the leaderboard'}
-      catch(e){$('dMode').textContent=e&&e.code==='invalid_argument'?'View-only here, so your score stays on this device':'Couldn’t post your score'}
+      catch(e){$('dMode').textContent=e&&e.code==='invalid_argument'?'View-only here, so your score stays on this device':'Couldn’t post your score';renderLocalLB('Your score couldn’t be posted, so it’s saved on this device only.')}
     }
   }else if(S.posted)$('dMode').textContent='Posted to the leaderboard';
 }

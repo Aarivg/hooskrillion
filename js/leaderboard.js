@@ -9,6 +9,19 @@ function verify(doc){
   return sum===x.score?{id:doc.id,name:SAFE.display(x.name),score:sum}:null;
 }
 let db=null,usr=null,uid=null,isOwner=false,todayDocs=[],dbReady=false,armed=null;
+/* When this device can't post to the shared board, still show today's own climb so the player
+ * sees their name and score, clearly marked as kept on this device. */
+function renderLocalLB(note){
+  const s=LS.get(SK),ol=$('lbList');ol.textContent='';
+  if(s&&s.done&&s.d===TODAY){
+    const li=document.createElement('li');li.className='me';
+    const a=document.createElement('span');a.textContent='•';
+    const b=document.createElement('span');b.className='nm';b.textContent=SAFE.display(s.name);
+    const c=document.createElement('span');c.textContent=s.picks.reduce((t,x)=>t+TIERS[x.tier].p,0)+' pts';
+    li.append(a,b,c);ol.append(li);
+  }
+  $('lbNote').textContent=note;
+}
 function renderLB(){
   const rows=todayDocs.map(verify).filter(Boolean).sort((a,b)=>b.score-a.score);
   const ol=$('lbList');ol.textContent='';
@@ -28,7 +41,7 @@ const ready=(async()=>{
   try{usr=await window.claude?.use?.('user')}catch(e){usr=null}
   if(usr){try{uid=await usr.id()}catch(e){uid=null}try{isOwner=!!(await usr.isOwner())}catch(e){}}
   try{db=await window.claude?.use?.('db')}catch(e){db=null}
-  if(!db){$('lbNote').textContent='Leaderboard is offline here. Your climb still counts on this device.';return}
+  if(!db){renderLocalLB('Your score is saved on this device. The shared leaderboard isn’t connected on this site yet.');return}
   const to=setTimeout(()=>{if(!dbReady)$('lbNote').textContent="Can't reach today's leaderboard yet…"},10000);
   try{
     db.collection('plays').where('d','==',TODAY).onSnapshot(s=>{todayDocs=s.docs;if(!s.metadata.fromCache){dbReady=true;clearTimeout(to)}renderLB()},
