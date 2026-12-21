@@ -1,7 +1,7 @@
 // Builds dist/index.html: one self-contained file (CSS and every script inlined)
-// for hosts that serve a single page. The scripts are wrapped in one block so
+// for hosts that serve a single page, plus assets/ (link-preview image). The scripts are wrapped in one block so
 // nothing leaks onto window when they share a <script>.
-import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
+import { readFileSync, writeFileSync, mkdirSync, cpSync, existsSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -28,4 +28,6 @@ html = html.replace(block[0], `<script>\n{\n${js}}\n</script>`);
 
 mkdirSync(join(root, 'dist'), { recursive: true });
 writeFileSync(join(root, 'dist/index.html'), html);
+if (existsSync(join(root, 'assets'))) cpSync(join(root, 'assets'), join(root, 'dist/assets'), { recursive: true });
+writeFileSync(join(root, 'dist/.nojekyll'), '');
 console.log(`dist/index.html: ${files.length} scripts inlined, ${(html.length / 1024).toFixed(1)} KB`);
