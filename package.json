@@ -5,6 +5,7 @@
   "description": "The UVA deep-cut trivia climb: a daily rare-answer game in the style of Krillion and Berkrillion.",
   "type": "module",
   "scripts": {
+    "test": "node --test tests/*.test.mjs",
     "start": "python3 -m http.server 8080"
   },
   "engines": {
