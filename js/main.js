@@ -13,3 +13,9 @@ const prev=LS.get(SK);
 if(prev&&prev.v===3&&prev.done){$('startBtn').firstChild.textContent='See today’s climb ';meter(prev.picks.reduce((t,x)=>t+TIERS[x.tier].p,0))}
 else if(prev&&prev.v===3&&prev.picks&&prev.picks.length){$('startBtn').firstChild.textContent='Resume today’s climb '}
 else owlAt(0);
+
+// New day, new set: a page left open past midnight reloads into the new puzzle (never mid-climb).
+setInterval(()=>{
+  const playing=$('play')&&$('play').style.display==='block';
+  if(dk(new Date())!==TODAY&&!playing)location.reload();
+},60000);

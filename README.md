@@ -6,7 +6,7 @@ The UVA deep-cut trivia climb: give the rarest valid answer to 7 daily UVA promp
 
 ## How it works
 
-- Everyone gets the same 7 prompts each day. Rarer valid answers score more, and 700 points reaches the top of the Rotunda.
+- One game a day: everyone gets the same 7 prompts, with a new set at midnight. Rarer valid answers score more, and 700 points reaches the top of the Rotunda.
 - Tiers: First-year 10 · Tour Guide 30 · Lawnie 60 · Seven Society 85 · One in a Hooskrillion 100.
 - Close spellings autocorrect, and every accepted answer is revealed after your seventh answer.
 

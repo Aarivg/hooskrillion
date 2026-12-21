@@ -3,27 +3,26 @@
 const main=$('main'),SK='hk3:'+TODAY;
 let S=null,timer=null,cool=0;
 const total=()=>S.picks.reduce((t,x)=>t+TIERS[x.tier].p,0);
-function save(){if(!S.practice)LS.set(SK,S)}
+function save(){LS.set(SK,S)}
 function show(id){for(const el of main.children)el.style.display=el.id===id?'block':'none'}
 function mount(tpl,id){if(!$(id))main.append($(tpl).content.cloneNode(true))}
 
-async function begin(practice){
+async function begin(){
   const chk=SAFE.check($('nameIn').value);
   if(!chk.ok){$('nameErr').textContent=chk.why;$('nameIn').focus();return}
   LS.set('hk:name',chk.name);
-  if(!practice){
-    S=LS.get(SK);
-    if(!S||S.v!==3){
-      S=null;
-      // already played today on another device or after clearing this browser? the server copy wins
-      await Promise.race([ready,new Promise(r=>setTimeout(r,4000))]);
-      if(db&&uid){try{const snap=await db.doc('plays/'+uid).get();const v=snap.exists?verify(snap):null;
-        if(v){const x=snap.data();S={v:3,d:TODAY,name:x.name,order:TODAY_ORDER,picks:TODAY_ORDER.map(i=>{const p=P[i],c=x.a[p.id];return{raw:c,canon:c,tier:tierOf(p,c),how:'exact'}}),done:true,posted:true,practice:false};save();return finish()}}catch(e){}}
-    }
-    if(S&&S.done)return finish();
+  S=LS.get(SK);
+  if(!S||S.v!==3||S.practice){
+    S=null;
+    // already played today on another device or after clearing this browser? the server copy wins
+    await Promise.race([ready,new Promise(r=>setTimeout(r,4000))]);
+    if(db&&uid){try{const snap=await db.doc('plays/'+uid).get();const v=snap.exists?verify(snap):null;
+      if(v){const x=snap.data();S={v:3,d:TODAY,name:x.name,order:TODAY_ORDER,picks:TODAY_ORDER.map(i=>{const p=P[i],c=x.a[p.id];return{raw:c,canon:c,tier:tierOf(p,c),how:'exact'}}),done:true,posted:true};save();return finish()}}catch(e){}}
   }
-  if(!S||practice){S={v:3,d:TODAY,name:chk.name,order:practice?pick7((Math.random()*1e9)|0):TODAY_ORDER,picks:[],done:false,practice:!!practice,endAt:0};save()}
-  if(!S.picks.length)track(S.practice?'practice-start':'climb-start',S.practice?'Started a practice set':'Started today’s climb');
+  if(S&&S.done)return finish();
+  // one game a day: everyone gets today's 7 prompts, and nothing else
+  if(!S){S={v:3,d:TODAY,name:chk.name,order:TODAY_ORDER,picks:[],done:false,endAt:0};save()}
+  if(!S.picks.length)track('climb-start','Started today’s climb');
   mount('tplPlay','play');wirePlay();show('play');meter(total());ask();
 }
 function wirePlay(){
@@ -90,10 +89,11 @@ function answerKey(p,mine){
 async function finish(){
   const fresh=!S.done;
   clearInterval(timer);S.done=true;save();
-  if(fresh&&!S.practice)track('climb-finish','Finished today’s climb');
+  if(fresh)track('climb-finish','Finished today’s climb');
   mount('tplDone','done');wireDone();show('done');
   const pts=total();meter(pts);
-  $('dTitle').textContent=S.practice?'Practice climb':`Hooskrillion #${DAYNUM} · ${fmtDate}`;
+  $('dTitle').textContent=`Hooskrillion #${DAYNUM} · ${fmtDate}`;
+  nextIn();clearInterval(nextTimer);nextTimer=setInterval(nextIn,30000);
   $('dTotal').textContent=pts+' pts';
   $('dFt').textContent=`Your Hoo climbed ${(Math.min(1,pts/700)*77).toFixed(1)} of 77 ft up the Rotunda.`;
   const ul=$('dList');ul.textContent='';
@@ -104,7 +104,7 @@ async function finish(){
     const pt=document.createElement('span');pt.className='px';pt.style.color=T.c;pt.textContent=T.p;
     sm.append(sw,mid,pt);det.append(sm,answerKey(p,x.canon));li.append(det);ul.append(li)});
   $('dMode').textContent='';
-  if(!S.practice&&!S.posted){
+  if(!S.posted){
     await Promise.race([ready,new Promise(r=>setTimeout(r,4000))]);
     if(!db||!uid){$('dMode').textContent='Saved on this device'}
     else{
@@ -114,12 +114,19 @@ async function finish(){
     }
   }else if(S.posted)$('dMode').textContent='Posted to the leaderboard';
 }
+/* countdown to the next daily set; reload at local midnight so a new day never shows yesterday's game */
+let nextTimer=null;
+function nextIn(){
+  const n=new Date(),m=new Date(n.getFullYear(),n.getMonth(),n.getDate()+1),ms=m-n;
+  if(dk(n)!==TODAY)return;
+  const h=Math.floor(ms/36e5),min=Math.ceil(ms%36e5/6e4);
+  $('nextGame').textContent=`Next climb in ${h?h+'h ':''}${min===60?59:min}m. One set of 7 prompts a day.`;
+}
 function shareText(){
   const pts=total();
-  return `HOOSKRILLION ${S.practice?'practice':'#'+DAYNUM} · ${pts} pts\n${S.picks.map(x=>TIERS[x.tier].sq).join('')}\n${(Math.min(1,pts/700)*77).toFixed(1)} of 77 ft up the Rotunda`;
+  return `HOOSKRILLION #${DAYNUM} · ${pts} pts\n${S.picks.map(x=>TIERS[x.tier].sq).join('')}\n${(Math.min(1,pts/700)*77).toFixed(1)} of 77 ft up the Rotunda`;
 }
 function wireDone(){
   if($('done').dataset.w)return;$('done').dataset.w=1;
   $('shareBtn').addEventListener('click',async()=>{const t=shareText();try{await navigator.clipboard.writeText(t);$('copied').textContent='Copied. Send it to the group chat.';$('shareBox').style.display='none'}catch(e){$('shareBox').textContent=t;$('shareBox').style.display='block';$('copied').textContent='Copy it from the box below.'}});
-  $('practiceBtn').addEventListener('click',()=>begin(true));
 }
