@@ -10,6 +10,10 @@ The UVA deep-cut trivia climb: give the rarest valid answer to 7 daily UVA promp
 - Tiers: First-year 10 · Tour Guide 30 · Lawnie 60 · Seven Society 85 · One in a Hooskrillion 100.
 - Close spellings autocorrect, and every accepted answer is revealed after your seventh answer.
 
+## Stats
+
+Daily page views, unique visitors and climbs (`climb-start` / `climb-finish`) are on the [GoatCounter dashboard](https://hooskrillion.goatcounter.com). It uses no cookies and collects no personal data, and only the public site is counted.
+
 ## Development
 
 ```sh

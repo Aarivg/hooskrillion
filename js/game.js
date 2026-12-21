@@ -23,6 +23,7 @@ async function begin(practice){
     if(S&&S.done)return finish();
   }
   if(!S||practice){S={v:3,d:TODAY,name:chk.name,order:practice?pick7((Math.random()*1e9)|0):TODAY_ORDER,picks:[],done:false,practice:!!practice,endAt:0};save()}
+  if(!S.picks.length)track(S.practice?'practice-start':'climb-start',S.practice?'Started a practice set':'Started today’s climb');
   mount('tplPlay','play');wirePlay();show('play');meter(total());ask();
 }
 function wirePlay(){
@@ -87,7 +88,9 @@ function answerKey(p,mine){
   return wrap;
 }
 async function finish(){
+  const fresh=!S.done;
   clearInterval(timer);S.done=true;save();
+  if(fresh&&!S.practice)track('climb-finish','Finished today’s climb');
   mount('tplDone','done');wireDone();show('done');
   const pts=total();meter(pts);
   $('dTitle').textContent=S.practice?'Practice climb':`Hooskrillion #${DAYNUM} · ${fmtDate}`;
