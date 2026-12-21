@@ -1,33 +1,53 @@
-// Builds dist/index.html: one self-contained file (CSS and every script inlined)
-// for hosts that serve a single page, plus assets/ (link-preview image). The scripts are wrapped in one block so
-// nothing leaks onto window when they share a <script>.
-import { readFileSync, writeFileSync, mkdirSync, cpSync, existsSync } from 'node:fs';
+// Builds dist/ for Cloudflare Pages:
+//   index.html   markup (site URL filled in, cache-busted asset links, no inline script)
+//   app.js       every browser script, wrapped in one block so nothing leaks onto window
+//   style.css    the stylesheet
+//   assets/, plus _headers, _routes.json and robots.txt from public/
+// It also regenerates server/bank.gen.js, the only place the answer bank goes.
+// The browser bundle is checked to make sure no answer data slipped in.
+import { readFileSync, writeFileSync, mkdirSync, cpSync, existsSync, rmSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { createHash } from 'node:crypto';
+import { bankSource } from './gen-bank.mjs';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const read = (p) => readFileSync(join(root, p), 'utf8');
+const out = join(root, 'dist');
+const site = JSON.parse(read('site.json')).url;
+if (!/^https:\/\/[a-z0-9.-]+\/$/.test(site)) throw new Error('site.json url must look like https://host/');
+const host = new URL(site).hostname;
+const short = (s) => createHash('sha256').update(s).digest('hex').slice(0, 10);
 
-let html = read('index.html');
+writeFileSync(join(root, 'server/bank.gen.js'), bankSource());
 
-const css = read('css/style.css');
-html = html.replace('<link rel="stylesheet" href="css/style.css">', `<style>\n${css}</style>`);
-
+let html = read('index.html').replaceAll('%%SITE%%', site);
 const block = html.match(/<!-- build:js -->([\s\S]*?)<!-- endbuild -->/);
 if (!block) throw new Error('build:js block not found in index.html');
 const files = [...block[1].matchAll(/<script src="([^"]+)"><\/script>/g)].map((m) => m[1]);
-if (!files.length) throw new Error('no scripts listed in build:js block');
+const banned = ['js/answers.js', 'js/match.js', 'js/shuffle.js'];
+for (const f of files) if (banned.includes(f) || f.startsWith('js/data/')) throw new Error(`${f} holds answer data and must never ship to browsers`);
+const js = `'use strict';\n{\n${files.map((f) => `/* ---- ${f} ---- */\n${read(f)}`).join('\n')}}\n`.replaceAll('%%HOST%%', host);
 
-const js = files.map((f) => {
-  const src = read(f);
-  if (/<\/script/i.test(src)) throw new Error(`${f} contains "</script", which would break inlining`);
-  return `/* ---- ${f} ---- */\n${src}`;
-}).join('\n');
+// belt and braces: no answer-bank record may appear in the browser bundle, and at most a few answer names
+// (ordinary words like "Charlottesville" in comments) may show up by coincidence
+const bank = await import(`data:text/javascript;base64,${Buffer.from(bankSource()).toString('base64')}`);
+if (/[A-Za-z)'.]\|[1-6](\||;|`)/.test(js)) throw new Error('answer-bank records leaked into app.js');
+const tierNames = new Set(bank.TIERS.map((t) => t.n));
+const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+const seen = bank.P.flatMap((p) => p.list).map((e) => e.name)
+  .filter((n) => n.length >= 8 && !tierNames.has(n) && new RegExp(`(^|[^\\w])${esc(n)}([^\\w]|$)`).test(js));
+if (seen.length > 3) throw new Error(`answers leaked into app.js: ${seen.join(', ')}`);
 
-html = html.replace(block[0], `<script>\n{\n${js}}\n</script>`);
-
-mkdirSync(join(root, 'dist'), { recursive: true });
-writeFileSync(join(root, 'dist/index.html'), html);
-if (existsSync(join(root, 'assets'))) cpSync(join(root, 'assets'), join(root, 'dist/assets'), { recursive: true });
-writeFileSync(join(root, 'dist/.nojekyll'), '');
-console.log(`dist/index.html: ${files.length} scripts inlined, ${(html.length / 1024).toFixed(1)} KB`);
+const css = read('css/style.css');
+rmSync(out, { recursive: true, force: true });
+mkdirSync(out, { recursive: true });
+writeFileSync(join(out, 'app.js'), js);
+writeFileSync(join(out, 'style.css'), css);
+html = html.replace(block[0], `<script src="/app.js?v=${short(js)}" defer></script>`)
+  .replace('<link rel="stylesheet" href="css/style.css">', `<link rel="stylesheet" href="/style.css?v=${short(css)}">`);
+if (/<script(?![^>]*\bsrc=)[^>]*>/i.test(html)) throw new Error('inline <script> found; the CSP forbids it');
+writeFileSync(join(out, 'index.html'), html);
+if (existsSync(join(root, 'assets'))) cpSync(join(root, 'assets'), join(out, 'assets'), { recursive: true });
+cpSync(join(root, 'public'), out, { recursive: true });
+console.log(`dist/: index.html, app.js (${files.length} scripts, ${(js.length / 1024).toFixed(1)} KB), style.css · site ${site}`);

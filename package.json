@@ -5,11 +5,15 @@
   "description": "The UVA deep-cut trivia climb: a daily rare-answer game in the style of Krillion and Berkrillion.",
   "type": "module",
   "scripts": {
-    "test": "node --test tests/*.test.mjs",
+    "test": "node --no-warnings --test tests/*.test.mjs",
     "build": "node scripts/build.mjs",
-    "start": "python3 -m http.server 8080"
+    "dev": "npm run build && wrangler pages dev dist --port 8788",
+    "start": "npm run dev"
   },
   "engines": {
     "node": ">=18"
+  },
+  "devDependencies": {
+    "wrangler": "^4.176.2"
   }
 }
