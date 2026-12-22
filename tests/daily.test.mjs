@@ -1,12 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { load } from './load.mjs';
-import { dayKey, dayNum, orderFor } from '../server/app.js';
-import { P } from '../server/bank.gen.js';
+import { dayKey, dayNum } from '../server/app.js';
 
 test('launch day (#1, Dec 21 2026) keeps the prompts players already saw', () => {
   assert.equal(dayNum('2026-12-21'), 1);
-  assert.deepEqual(orderFor('2026-12-21').map((i) => P[i].id), ['venue', 'uvapres', 'title', 'dine', 'soc', 'acc', 'city']);
+  const { planDay } = load();
+  assert.deepEqual(Array.from(planDay('2026-12-21', [])), ['venue', 'uvapres', 'title', 'dine', 'soc', 'acc', 'city']);
 });
 
 test('the day rolls over at midnight in Charlottesville, not UTC', () => {
@@ -17,14 +17,20 @@ test('the day rolls over at midnight in Charlottesville, not UTC', () => {
   assert.equal(dayNum('2027-12-21'), 366);
 });
 
-test('every day for a year has 7 distinct prompts and no overlapping pair', () => {
-  const { P, pick7, hash, GRP } = load();
+test('a year of days: 7 distinct prompts, no group pairs, every prompt rests at least 5 days', () => {
+  const { P, planDay, GROUPS } = load();
+  const days = [], seen = new Map();
   const d = new Date(Date.UTC(2026, 11, 21));
-  for (let i = 0; i < 365; i++, d.setUTCDate(d.getUTCDate() + 1)) {
+  for (let k = 0; k < 365; k++, d.setUTCDate(d.getUTCDate() + 1)) {
     const key = d.toISOString().slice(0, 10);
-    const ids = pick7(hash('hoos' + key)).map((x) => P[x].id);
+    const ids = Array.from(planDay(key, days.slice().reverse()));
     assert.equal(new Set(ids).size, 7, key);
-    const groups = ids.map((id) => GRP[id]).filter(Boolean);
-    assert.equal(new Set(groups).size, groups.length, `${key}: overlapping prompts`);
+    if (k) {
+      const groups = ids.map((id) => GROUPS[id]).filter(Boolean);
+      assert.equal(new Set(groups).size, groups.length, `${key}: two prompts from one group`);
+    }
+    for (const id of ids) { if (seen.has(id)) assert.ok(k - seen.get(id) >= 6, `${id} back after ${k - seen.get(id)} days`); seen.set(id, k); }
+    days.push(ids);
   }
+  assert.equal(seen.size, P.length, 'every prompt gets used');
 });
