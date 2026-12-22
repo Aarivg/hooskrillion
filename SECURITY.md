@@ -29,6 +29,14 @@ UPDATE plays SET hidden = 1 WHERE day = '2026-12-21' AND name = 'Bad Name';
 INSERT INTO banned (dev, note) SELECT dev, 'reason' FROM plays WHERE day = '2026-12-21' AND name = 'Bad Name';
 ```
 
+Players can report a missing answer after they finish (up to 10 a day each). Review them with:
+
+```sql
+SELECT day, prompt, text, COUNT(*) AS reports FROM suggestions GROUP BY prompt, lower(text) ORDER BY reports DESC;
+```
+
+If one is right, add it to the prompt's list in `js/data/` and push; it counts from the next deploy.
+
 `net` is a short per-day hash of the player's network. Many entries sharing one `net` on the same day can mean one person replaying.
 
 ## Reporting

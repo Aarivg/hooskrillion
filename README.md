@@ -20,6 +20,6 @@ npm test         # answer bank, matching, daily picks, name filter, server and a
 
 Runs on Cloudflare Pages: static files from `dist/`, the game server in `functions/` and `server/`, scores in D1. Every push to `main` deploys. Answers and scoring stay on the server; see [SECURITY.md](SECURITY.md).
 
-Prompts live in `js/data/*.js`. Never rename a prompt `id` or reorder `PROMPT_ORDER`, because that reshuffles every day's prompts.
+Prompts live in `js/data/*.js` (53 so far). To add one, push it in a data file and append its `id` to `PROMPT_ORDER`; never rename or remove an existing `id`. The server picks each day's 7 the first time that day is played and saves them, so new prompts never change a day already underway, and a prompt sits out at least 5 days after it's used.
 
 Unofficial fan game, not affiliated with the University of Virginia. Inspired by [Krillion](https://krillion.io) and [Berkrillion](https://berkrillion.com).
