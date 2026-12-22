@@ -14,12 +14,13 @@ The UVA deep-cut trivia climb: give the rarest valid answer to 7 daily UVA promp
 
 ```sh
 npm install
-npm run dev      # the full site and game server at http://localhost:8788
-npm test         # answer bank, matching, daily picks, name filter, server and attack cases
+npm run seed:local   # loads a made-up sample bank into the local database
+npm run dev          # the full site and game server at http://localhost:8788
+npm test             # matching, daily picks, name filter, server and attack cases
 ```
 
 Runs on Cloudflare Pages: static files from `dist/`, the game server in `functions/` and `server/`, scores in D1. Every push to `main` deploys. Answers and scoring stay on the server; see [SECURITY.md](SECURITY.md).
 
-Prompts live in `js/data/*.js` (53 so far). To add one, push it in a data file and append its `id` to `PROMPT_ORDER`; never rename or remove an existing `id`. The server picks each day's 7 the first time that day is played and saves them, so new prompts never change a day already underway, and a prompt sits out at least 5 days after it's used.
+The real answers aren't in this repo. They live in the game's Cloudflare database, so reading the code can't spoil a day. Tests and local runs use a made-up sample bank (`tests/fixtures/sample-bank.mjs`). To add prompts, the owner edits the private bank file and runs `npm run bank:sql`, which prints SQL to paste into the D1 console; the live game picks it up within 10 minutes. A prompt sits out at least 5 days after it's used, and each day's prompts are saved the first time it's played.
 
 Unofficial fan game, not affiliated with the University of Virginia. Inspired by [Krillion](https://krillion.io) and [Berkrillion](https://berkrillion.com).

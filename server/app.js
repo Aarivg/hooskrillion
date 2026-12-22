@@ -17,7 +17,6 @@
  *   no admin endpoint to attack)
  */
 import { TIERS, P, setBank, validPrompt, match, SAFE, planDay } from './bank.gen.js';
-import { SEED } from './seed.gen.js';
 
 export const CLOCK = 25000;        // ms per prompt
 export const GRACE = 1500;         // network slack after the clock hits zero
@@ -55,11 +54,7 @@ let bankAt = 0, bankLoad = null;
 async function ensureBank(db, now) {
   if (P.length && now - bankAt < BANK_TTL) return;
   if (!bankLoad) bankLoad = (async () => {
-    let { results } = await db.prepare('SELECT data FROM bank ORDER BY pos').all();
-    if (!results.length && SEED.length) {                       // first run only: copy the bundled bank in
-      await db.batch(SEED.map((p, i) => db.prepare('INSERT OR IGNORE INTO bank (id, pos, data) VALUES (?1, ?2, ?3)').bind(p.id, i, JSON.stringify(p))));
-      ({ results } = await db.prepare('SELECT data FROM bank ORDER BY pos').all());
-    }
+    const { results } = await db.prepare('SELECT data FROM bank ORDER BY pos').all();
     const raw = results.map((r) => { try { return JSON.parse(r.data); } catch { return null; } });
     const bad = raw.filter((p) => !validPrompt(p)).length;
     if (bad) console.error(`bank: skipped ${bad} malformed prompt(s)`);

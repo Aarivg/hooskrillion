@@ -2,7 +2,7 @@
 
 ## How a climb is protected
 
-- **Answers stay on the server.** The browser bundle has no answer bank (the build fails if one slips in). A prompt's text is sent only when its clock starts, and the full answer key only after the seventh answer.
+- **Answers stay on the server.** They live in the Cloudflare database, not in this repo, and the browser bundle has no answer bank (the build fails if one slips in). A prompt's text is sent only when its clock starts, and the full answer key only after the seventh answer.
 - **The server scores everything.** Each answer is matched and scored server-side. The browser never sends a score, so there is nothing to forge.
 - **The server keeps the clock.** Each prompt has a 25-second deadline plus 1.5 s for network lag. Late answers are misses, and reloading the page doesn't stop the clock.
 - **One climb per browser per day.** A random 256-bit id lives in an `HttpOnly; Secure; SameSite=Strict` `__Host-` cookie that scripts can't read. The database stores only a hash of it. Each step is a compare-and-swap on (day, device, prompt), so replays and racing requests can't count twice.

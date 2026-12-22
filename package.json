@@ -8,6 +8,8 @@
     "test": "node --no-warnings --test tests/*.test.mjs",
     "build": "node scripts/build.mjs",
     "dev": "npm run build && wrangler pages dev dist --port 8788",
+    "bank:sql": "node scripts/bank-sql.mjs",
+    "seed:local": "node scripts/seed-local.mjs",
     "start": "npm run dev"
   },
   "engines": {
