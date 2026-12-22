@@ -25,3 +25,12 @@ test('invisible characters are stripped and unsafe names display as Anonymous Ho
   assert.equal(SAFE.display('sh1t'), 'Anonymous Hoo');
   assert.equal(SAFE.display('Aariv'), 'Aariv');
 });
+
+test('social handles and self-promotion are blocked, ordinary names are not', () => {
+  const { SAFE } = load();
+  for (const bad of ['Zhengk_ on instagram', 'follow me', 'my tiktok', 'insta jdoe', 'venmo me', 'snap jay', 'jay on IG', 'myYouTubechannel', 'DM me'])
+    assert.equal(SAFE.check(bad).ok, false, bad);
+  for (const ok of ['Minh Ngo', 'Igor', 'Snapper', 'Diggs', 'Instant Ramen', 'Dmitri', 'Scott'])
+    assert.equal(SAFE.check(ok).ok, true, ok);
+  assert.equal(SAFE.display('Zhengk_ on instagram'), 'Anonymous Hoo');
+});
