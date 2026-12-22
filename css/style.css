@@ -126,3 +126,20 @@ label{display:block;font:400 12px "Silkscreen",monospace;color:var(--dim);margin
 .next{margin:14px 0 0;text-align:center;color:var(--ink);font-size:14px}
 #copied{font-size:13px;color:var(--dim);min-height:1.2em;margin:8px 0 0}
 #shareBox{white-space:pre;font-size:14px;background:#050a14;border:2px solid var(--edge);padding:10px;margin-top:10px;overflow-x:auto;display:none}
+
+/* name nudge, yesterday recap, answer percentages, missing-answer form */
+#nameErr.nudge{color:var(--acc2)}
+.recap{margin:16px 0 0;padding:12px 0 0;border-top:1px dashed var(--edge);font-size:14px;color:var(--dim)}
+.recap .rh{font:400 11px "Silkscreen",monospace;letter-spacing:.12em;text-transform:uppercase;color:var(--dim);margin:0 0 6px}
+.recap .rtop{display:flex;flex-wrap:wrap;gap:4px 14px;color:var(--ink)}
+.recap details{margin-top:8px}
+.recap summary{cursor:pointer;color:var(--cyan)}
+.recap ul{margin:8px 0 0;padding:0;list-style:none;display:grid;gap:6px}
+.recap li b{color:#ffd166;font-weight:400}
+.recap li span{display:block;font-size:12px}
+.pct{display:block;font-size:12px;color:var(--cyan)}
+.kpct{font-size:11px;color:var(--cyan);margin-left:3px}
+.sug{display:flex;gap:6px;margin-top:6px;align-items:center;flex-wrap:wrap}
+.sug .in{flex:1 1 180px;min-height:38px;padding:6px 10px;font-size:14px}
+.mini{min-height:38px;padding:0 12px;border:2px solid var(--edge);background:#050a14;color:var(--ink);cursor:pointer;font-size:11px;text-transform:uppercase;letter-spacing:.1em}
+.sugmsg{flex-basis:100%;font-size:13px;color:var(--acc2);min-height:0}

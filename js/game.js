@@ -1,7 +1,7 @@
 /* Game screens. The server holds the answers, the clock and the score; this file shows what the
  * server says and sends what the player types. Nothing here can change a score. */
 const main=$('main');
-let V=null,timer=null,busy=false,cool=0,dayEndsAt=0,nextTimer=null;
+let V=null,timer=null,busy=false,cool=0,dayEndsAt=0,nextTimer=null,nudged=false;
 function show(id){for(const el of main.children)el.style.display=el.id===id?'block':'none'}
 function mount(tpl,id){if(!$(id))main.append($(tpl).content.cloneNode(true))}
 const fmtDay=d=>{const[y,m,dd]=d.split('-').map(Number);return new Date(y,m-1,dd).toLocaleDateString('en-US',{weekday:'short',month:'short',day:'numeric'})};
@@ -11,6 +11,20 @@ const say=c=>({slow:'Too many tries from your network right now. Wait a minute, 
 function setView(v){V=v;if(v&&typeof v.nextIn==='number')dayEndsAt=Date.now()+v.nextIn}
 
 /* ---------- home ---------- */
+/* yesterday at a glance: top climbers, then its hidden gems behind a tap */
+async function loadRecap(){
+  try{
+    const r=await API.get('recap');if(!r||!r.climbers||r.num<1)return;
+    const el=$('recap');el.textContent='';
+    const h=document.createElement('p');h.className='rh';h.textContent=`Yesterday · #${r.num} · ${r.climbers} climber${r.climbers>1?'s':''}`;
+    const top=document.createElement('div');top.className='rtop';
+    r.top.forEach((t,i)=>{const s=document.createElement('span');s.textContent=`${['🥇','🥈','🥉'][i]} ${t.name} · ${t.score}`;top.append(s)});
+    const d=document.createElement('details');const s=document.createElement('summary');s.textContent='Yesterday’s hidden gems';
+    const ul=document.createElement('ul');
+    r.gems.forEach(x=>{const li=document.createElement('li');const b=document.createElement('b');b.textContent=x.gem;const q=document.createElement('span');q.textContent=x.q;li.append(b,q);ul.append(li)});
+    d.append(s,ul);el.append(h,top,d);el.hidden=false;
+  }catch(e){}
+}
 function home(){
   $('lbNum').textContent='#'+V.num;
   $('stamp').textContent=`Climb #${V.num} · Streak ${V.stats.streak}`;
@@ -24,7 +38,9 @@ function home(){
 async function begin(){
   if(busy||!V)return;
   const chk=SAFE.check($('nameIn').value);
-  if(!chk.ok){$('nameErr').textContent=chk.why;$('nameIn').focus();return}
+  if(!chk.ok){$('nameErr').className='';$('nameErr').textContent=chk.why;$('nameIn').focus();return}
+  // a blank name gets one friendly nudge: named climbers make the board worth checking
+  if(V.status==='new'&&!chk.name&&!nudged){nudged=true;$('nameErr').className='nudge';$('nameErr').textContent='Add a name to claim your spot on the leaderboard, or tap Begin again to climb as Anonymous Hoo.';$('nameIn').focus();return}
   LS.set('hk:name',chk.name);
   busy=true;const btn=$('startBtn'),label=btn.textContent;btn.disabled=true;$('nameErr').textContent='';
   try{
@@ -110,13 +126,15 @@ async function nextPrompt(){
 }
 
 /* ---------- results ---------- */
-function answerKey(k,mine){
+const pctOf=(i,name)=>V.climbers&&V.said&&V.said[i]&&V.said[i][name]?Math.max(1,Math.round(100*V.said[i][name]/V.climbers)):0;
+function answerKey(k,mine,i){
   const wrap=document.createElement('div');wrap.className='key';
   for(const g of k.tiers){
     const row=document.createElement('div');row.className='krow';
     const h=document.createElement('span');h.className='kt';h.style.color=TIERS[g.t].c;h.textContent=TIERS[g.t].n+' · '+TIERS[g.t].p;
     const v=document.createElement('span');
-    g.names.forEach((n,i)=>{if(i)v.append(' · ');if(n===mine){const m=document.createElement('mark');m.textContent=n;v.append(m)}else v.append(n)});
+    g.names.forEach((n,j)=>{if(j)v.append(' · ');if(n===mine){const m=document.createElement('mark');m.textContent=n;v.append(m)}else v.append(n);
+      const p=pctOf(i,n);if(p){const s=document.createElement('span');s.className='kpct';s.textContent=p+'%';v.append(s)}});
     row.append(h,v);wrap.append(row);
   }
   return wrap;
@@ -142,10 +160,28 @@ function finish(){
     const li=document.createElement('li');const det=document.createElement('details');const sm=document.createElement('summary');
     const sw=document.createElement('span');sw.className='sw';sw.style.background=T.c;
     const mid=document.createElement('span');const q=document.createElement('span');q.className='qq';q.textContent=V.key[i].q;mid.append(q,x.canon||'No answer');
+    if(x.canon){const p=pctOf(i,x.canon),s=document.createElement('span');s.className='pct';s.textContent=V.climbers<=1?'You’re the first to finish today':p+'% of today’s climbers said this';mid.append(s)}
     const pt=document.createElement('span');pt.className='px';pt.style.color=T.c;pt.textContent=T.p;
-    sm.append(sw,mid,pt);det.append(sm,answerKey(V.key[i],x.canon));li.append(det);ul.append(li)});
+    sm.append(sw,mid,pt);det.append(sm,answerKey(V.key[i],x.canon,i),suggestForm(i));li.append(det);ul.append(li)});
   nextIn();clearInterval(nextTimer);nextTimer=setInterval(nextIn,30000);
   refreshBoard();
+}
+/* "Missing an answer?" under each prompt's answer key; reports go to the owner for review */
+function suggestForm(i){
+  const f=document.createElement('form');f.className='sug';
+  const inp=document.createElement('input');inp.className='in';inp.maxLength=60;inp.placeholder='Missing an answer? Suggest it';inp.setAttribute('aria-label','Suggest a missing answer');
+  const b=document.createElement('button');b.className='mini px';b.textContent='Send';
+  const msg=document.createElement('span');msg.className='sugmsg';msg.setAttribute('role','status');
+  f.addEventListener('submit',async e=>{
+    e.preventDefault();const t=SAFE.clean(inp.value).slice(0,60);if(t.length<2)return;
+    b.disabled=true;
+    try{const r=await API.post('suggest',{i,text:t});
+      if(r.ok){msg.textContent='Thanks! Sent for review.';inp.value=''}
+      else if(r.why==='listed')msg.textContent=`That one already counts, as “${r.canon}”.`}
+    catch(err){msg.textContent=err.code==='slow'?'That’s plenty of suggestions for today. Thanks!':'Couldn’t send that. Try again.'}
+    finally{b.disabled=false}
+  });
+  f.append(inp,b,msg);return f;
 }
 /* count a finish once per browser per day, even across reloads */
 function sessionStorageSeen(){const k='hk:fin:'+V.day;const seen=LS.get(k);if(!seen)LS.set(k,1);return!!seen}
@@ -156,7 +192,12 @@ function nextIn(){
 function shareText(){
   return `HOOSKRILLION #${V.num} · ${V.score} pts\n${V.picks.map(x=>TIERS[x.tier].sq).join('')}\n${(Math.min(1,V.score/700)*77).toFixed(1)} of 77 ft up the Rotunda\n${location.origin}`;
 }
+const canShare=!!navigator.share&&matchMedia('(pointer:coarse)').matches;
 function wireDone(){
   if($('done').dataset.w)return;$('done').dataset.w=1;
-  $('shareBtn').addEventListener('click',async()=>{const t=shareText();try{await navigator.clipboard.writeText(t);$('copied').textContent='Copied. Send it to the group chat.';$('shareBox').style.display='none'}catch(e){$('shareBox').textContent=t;$('shareBox').style.display='block';$('copied').textContent='Copy it from the box below.'}});
+  if(canShare)$('shareBtn').textContent='Share result';
+  $('shareBtn').addEventListener('click',async()=>{const t=shareText();
+    // phones get the share sheet (Messages, Instagram, group chats); everyone else copies
+    if(canShare){try{await navigator.share({text:t});return}catch(e){if(e&&e.name==='AbortError')return}}
+    try{await navigator.clipboard.writeText(t);$('copied').textContent='Copied. Send it to the group chat.';$('shareBox').style.display='none'}catch(e){$('shareBox').textContent=t;$('shareBox').style.display='block';$('copied').textContent='Copy it from the box below.'}});
 }
