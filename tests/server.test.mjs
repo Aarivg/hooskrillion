@@ -3,13 +3,14 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { handle, orderFor, dayKey, CLOCK, GRACE } from '../server/app.js';
-import { P, TIERS } from '../server/bank.gen.js';
+import { P, TIERS, planDay } from '../server/bank.gen.js';
 import { memoryD1 } from './d1.mjs';
 
 const ORIGIN = 'https://hooskrillion.test';
 const T0 = Date.parse('2026-12-21T17:00:00Z');   // noon in Charlottesville, launch day
 const DAY = dayKey(T0);
-const prompt = (i) => P[orderFor(DAY)[i]];
+const LAUNCH = planDay(DAY, []);
+const prompt = (i) => P.find((p) => p.id === LAUNCH[i]);
 const gem = (i) => prompt(i).list.find((e) => e.tier === 5).name;
 const common = (i) => prompt(i).list.find((e) => e.tier === 1).name;
 const ALL_ANSWERS = P.flatMap((p) => p.list.map((e) => e.name)).filter((n) => n.length >= 10);
@@ -257,4 +258,70 @@ test('a dropped database read is retried instead of failing the request', async 
   assert.equal(b.status, 200);
   assert.equal(b.data.rows[0].name, 'Steady');
   assert.ok(drops > 1);
+});
+
+test('finished climbers see how many people gave each answer', async () => {
+  const w = world(), a = w.player(), b = w.player('198.51.100.20');
+  await a.start('Ann'); await climb(w, a, gem);
+  await b.start('Ben'); await climb(w, b, common);
+  w.clock.t += 21000;                                   // past the 20 s cache
+  const s = (await b.get('state')).data;
+  assert.equal(s.climbers, 2);
+  assert.equal(s.said[0][gem(0)], 1);
+  assert.equal(s.said[0][common(0)], 1);
+  const mid = w.player('198.51.100.21');
+  await mid.start('Mid'); await mid.post('next', { i: 0 });
+  const m = (await mid.get('state')).data;
+  assert.ok(!('said' in m) && !('key' in m), 'no answer data before finishing');
+});
+
+test('each day is saved when first played, so new prompts never change it', async () => {
+  const w = world(), p = w.player();
+  await p.get('state');
+  const saved = w.env.DB.raw.prepare('SELECT ids FROM days WHERE day = ?').get(DAY);
+  assert.deepEqual(JSON.parse(saved.ids), LAUNCH);
+  w.clock.t = Date.parse('2026-12-22T17:00:00Z');
+  await p.get('state');
+  const d2 = JSON.parse(w.env.DB.raw.prepare('SELECT ids FROM days WHERE day = ?').get('2026-12-22').ids);
+  assert.equal(d2.length, 7);
+  for (const id of d2) assert.ok(!LAUNCH.includes(id), `${id} repeated the next day`);
+});
+
+test('yesterday recap: top climbers and each prompt\'s hidden gem', async () => {
+  const w = world(), p = w.player();
+  await p.start('Recap Hoo'); await climb(w, p, gem);
+  w.clock.t = Date.parse('2026-12-22T15:00:00Z');
+  const r = (await p.get('recap')).data;
+  assert.equal(r.day, DAY);
+  assert.equal(r.num, 1);
+  assert.equal(r.climbers, 1);
+  assert.deepEqual(r.top, [{ name: 'Recap Hoo', score: 700 }]);
+  assert.equal(r.gems.length, 7);
+  assert.equal(r.gems[0].gem, gem(0));
+});
+
+test('missing-answer reports: only after finishing, known answers bounced, capped per day', async () => {
+  const w = world(), p = w.player();
+  await p.start(); await p.post('next', { i: 0 });
+  assert.equal((await p.post('suggest', { i: 0, text: 'Something New' })).data.error, 'not_done');
+  w.clock.t += 2000; await p.post('answer', { i: 0, guess: gem(0) });
+  for (let i = 1; i < 7; i++) { await p.post('next', { i }); w.clock.t += 1000; await p.post('answer', { i, guess: common(i) }); }
+  const known = (await p.post('suggest', { i: 0, text: gem(0) })).data;
+  assert.deepEqual([known.ok, known.why, known.canon], [false, 'listed', gem(0)]);
+  assert.equal((await p.post('suggest', { i: 1, text: 'Brand New Place' })).data.ok, true);
+  const row = w.env.DB.raw.prepare('SELECT prompt, text FROM suggestions').get();
+  assert.deepEqual({ ...row }, { prompt: prompt(1).id, text: 'Brand New Place' });
+  for (let k = 0; k < 9; k++) await p.post('suggest', { i: 2, text: 'Idea ' + k });
+  assert.equal((await p.post('suggest', { i: 2, text: 'One too many' })).status, 429);
+  assert.equal((await p.post('suggest', { i: 2, text: 'x' })).status, 400);
+});
+
+test('someone who just finished always sees counts that include their own climb', async () => {
+  const w = world(), a = w.player(), b = w.player('198.51.100.30');
+  await a.start('First'); await climb(w, a, common);
+  await a.get('state');                                  // warms the shared cache with 1 climber
+  await b.start('Second'); await climb(w, b, common);
+  const s = (await b.get('state')).data;
+  assert.equal(s.climbers, 2);
+  assert.equal(s.said[0][common(0)], 2);
 });

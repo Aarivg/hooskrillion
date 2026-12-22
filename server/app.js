@@ -16,7 +16,7 @@
  *   hidden/banned entries are dropped from the board (moderation runs in the D1 console, so there is
  *   no admin endpoint to attack)
  */
-import { TIERS, P, match, SAFE, pick7, hash } from './bank.gen.js';
+import { TIERS, P, match, SAFE, planDay } from './bank.gen.js';
 
 export const CLOCK = 25000;        // ms per prompt
 export const GRACE = 1500;         // network slack after the clock hits zero
@@ -42,8 +42,27 @@ function msToNextDay(now) {
   while (hi - lo > 1000) { const mid = Math.floor((lo + hi) / 2); if (dayKey(mid) === today) lo = mid; else hi = mid; }
   return hi - now;
 }
-const ORDER = new Map();
-export function orderFor(day) { if (!ORDER.has(day)) { ORDER.set(day, pick7(hash('hoos' + day))); if (ORDER.size > 8) ORDER.delete(ORDER.keys().next().value); } return ORDER.get(day); }
+/* A day's prompts (indexes into P). Picked once, saved in the days table, and read back from then on,
+ * so adding prompts to the bank never changes a day that has started. */
+const ORDERS = new WeakMap();   // per database, so tests (and any second binding) never share a cache
+const PID = new Map(P.map((p, i) => [p.id, i]));
+export async function orderFor(db, day) {
+  const key = db.base || db;
+  if (!ORDERS.has(key)) ORDERS.set(key, new Map());
+  const ORDER = ORDERS.get(key);
+  if (ORDER.has(day)) return ORDER.get(day);
+  let row = await db.prepare('SELECT ids FROM days WHERE day = ?1').bind(day).first();
+  if (!row) {
+    const { results } = await db.prepare('SELECT ids FROM days WHERE day < ?1 ORDER BY day DESC LIMIT 21').bind(day).all();
+    const ids = planDay(day, results.map((r) => JSON.parse(r.ids)));
+    await db.prepare('INSERT OR IGNORE INTO days (day, ids) VALUES (?1, ?2)').bind(day, JSON.stringify(ids)).run();
+    row = await db.prepare('SELECT ids FROM days WHERE day = ?1').bind(day).first();
+  }
+  const order = JSON.parse(row.ids).map((id) => PID.get(id)).filter((i) => i !== undefined);
+  ORDER.set(day, order); if (ORDER.size > 8) ORDER.delete(ORDER.keys().next().value);
+  return order;
+}
+const prevDayKey = (day) => { const [y, m, d] = day.split('-').map(Number); return new Date(Date.UTC(y, m - 1, d - 1)).toISOString().slice(0, 10); };
 
 /* ---------- small helpers ---------- */
 class HttpError extends Error { constructor(status, code, extra) { super(code); this.status = status; this.code = code; this.extra = extra; } }
@@ -76,6 +95,10 @@ const SCHEMA = [
   'CREATE TABLE IF NOT EXISTS challenges (id TEXT PRIMARY KEY, salt TEXT NOT NULL, exp INTEGER NOT NULL)',
   'CREATE TABLE IF NOT EXISTS limits (k TEXT PRIMARY KEY, n INTEGER NOT NULL, exp INTEGER NOT NULL)',
   'CREATE TABLE IF NOT EXISTS banned (dev TEXT PRIMARY KEY, note TEXT)',
+  'CREATE TABLE IF NOT EXISTS days (day TEXT PRIMARY KEY, ids TEXT NOT NULL)',
+  `CREATE TABLE IF NOT EXISTS suggestions (id INTEGER PRIMARY KEY AUTOINCREMENT, day TEXT NOT NULL, prompt TEXT NOT NULL,
+     text TEXT NOT NULL, dev TEXT NOT NULL, t INTEGER NOT NULL)`,
+  'CREATE INDEX IF NOT EXISTS suggestions_dev ON suggestions (dev, day)',
 ];
 /* Cloudflare's database occasionally drops a query (network blip, cold replica). Reads are safe to
  * repeat, so each SELECT gets up to two quick retries; writes are never repeated. */
@@ -119,8 +142,8 @@ const getPlay = (db, day, dev) => db.prepare('SELECT * FROM plays WHERE day = ?1
 
 /* ---------- views sent to the browser ---------- */
 const pickOut = (x) => ({ canon: x.c, tier: x.t, how: x.h, raw: x.r });
-function answerKey(day) {
-  return orderFor(day).map((pi) => {
+function answerKey(order) {
+  return order.map((pi) => {
     const p = P[pi], tiers = [];
     for (let t = 5; t >= 1; t--) { const names = p.list.filter((e) => e.tier === t).map((e) => e.name); if (names.length) tiers.push({ t, names }); }
     return { q: p.q, tiers };
@@ -138,7 +161,44 @@ async function stats(db, dev, today) {
   return { played: results.length, streak, best, avg: scores.length ? Math.round(scores.reduce((a, b) => a + b, 0) / scores.length) : 0,
     top: scores.length ? Math.max(...scores) : 0, gems };
 }
+/* how many of today's finished climbers gave each answer: said[i][answer] = count. Shared by everyone,
+ * so it's cached for 20 s per worker. */
+const SAID = new Map();
+async function answerCounts(db, day, now, fresh) {
+  const hit = SAID.get(day);
+  if (hit && !fresh && now - hit.t < 20000) return hit.v;
+  const { results } = await db.prepare(
+    `SELECT CAST(j.key AS INTEGER) AS i, json_extract(j.value, '$.c') AS c, COUNT(*) AS n
+     FROM plays, json_each(plays.picks) AS j
+     WHERE plays.day = ?1 AND plays.done = 1 AND plays.hidden = 0 GROUP BY i, c`).bind(day).all();
+  const said = Array.from({ length: 7 }, () => ({}));
+  for (const r of results) if (r.c && said[r.i]) said[r.i][r.c] = r.n;
+  const tot = await db.prepare('SELECT COUNT(*) AS n FROM plays WHERE day = ?1 AND done = 1 AND hidden = 0').bind(day).first();
+  const v = { said, climbers: tot.n };
+  SAID.set(day, { t: now, v }); if (SAID.size > 4) SAID.delete(SAID.keys().next().value);
+  return v;
+}
+
+/* yesterday at a glance: its number, top three climbers and each prompt's hidden gem */
+const RECAP = new Map();
+async function recap(db, day, now) {
+  const y = prevDayKey(day), hit = RECAP.get(y);
+  if (hit && now - hit.t < 120000) return hit.v;
+  const tot = await db.prepare('SELECT COUNT(*) AS n FROM plays WHERE day = ?1 AND done = 1 AND hidden = 0').bind(y).first();
+  let v = { day: y, num: dayNum(y), climbers: tot.n, top: [], gems: [] };
+  if (tot.n) {
+    const { results } = await db.prepare(
+      `SELECT name, score FROM plays WHERE day = ?1 AND done = 1 AND hidden = 0
+       AND dev NOT IN (SELECT dev FROM banned) ORDER BY score DESC, finished ASC LIMIT 3`).bind(y).all();
+    const gems = (await orderFor(db, y)).map((pi) => ({ q: P[pi].q, gem: P[pi].list.find((e) => e.tier === 5).name }));
+    v = { ...v, top: results.map((r) => ({ name: SAFE.display(r.name), score: r.score })), gems };
+  }
+  RECAP.set(y, { t: now, v }); if (RECAP.size > 4) RECAP.delete(RECAP.keys().next().value);
+  return v;
+}
+
 async function view(db, row, day, now, dev) {
+  const order = await orderFor(db, day);
   const base = { day, num: dayNum(day), nextIn: msToNextDay(now), stats: await stats(db, dev, day) };
   if (!row) return { ...base, status: 'new' };
   const picks = JSON.parse(row.picks).map(pickOut);
@@ -146,11 +206,12 @@ async function view(db, row, day, now, dev) {
     const ahead = await db.prepare(
       `SELECT COUNT(*) AS n FROM plays WHERE day = ?1 AND done = 1 AND hidden = 0 AND score > ?2
        AND dev NOT IN (SELECT dev FROM banned)`).bind(day, row.score).first();
-    return { ...base, status: 'done', name: row.name, score: row.score, picks, key: answerKey(day),
-      prompts: orderFor(day).map((pi) => P[pi].q), rank: row.hidden ? null : ahead.n + 1 };
+    const counts = await answerCounts(db, day, now, now - (row.finished || 0) < 60000);   // just finished: count yourself in
+    return { ...base, status: 'done', name: row.name, score: row.score, picks, key: answerKey(order),
+      prompts: order.map((pi) => P[pi].q), rank: row.hidden ? null : ahead.n + 1, ...counts };
   }
   const out = { ...base, status: 'play', name: row.name, score: row.score, picks, i: row.idx, prompt: null };
-  if (row.deadline) out.prompt = { q: P[orderFor(day)[row.idx]].q, left: Math.max(0, row.deadline - now), clock: CLOCK };
+  if (row.deadline) out.prompt = { q: P[order[row.idx]].q, left: Math.max(0, row.deadline - now), clock: CLOCK };
   return out;
 }
 
@@ -231,6 +292,7 @@ export async function handle(request, env, opts = {}) {
       return out(await view(db, row, day, now, dev));
     }
     if (method === 'GET' && route === 'board') return out(await board(db, day, dev));
+    if (method === 'GET' && route === 'recap') return out(await recap(db, day, now));
 
     if (method === 'POST' && route === 'challenge') {
       if (!await allow(db, 'ch:' + ip, lim.challenge, 36e5, now)) throw new HttpError(429, 'slow');
@@ -285,7 +347,7 @@ export async function handle(request, env, opts = {}) {
       const final = b.final === true;
       const raw = SAFE.clean(typeof b.guess === 'string' ? b.guess.slice(0, 200) : '').slice(0, 60);
       if (!final && now < row.last_try + COOL) return out({ ok: false, why: 'cool' });
-      const p = P[orderFor(day)[i]];
+      const p = P[(await orderFor(db, day))[i]];
       const hit = raw ? match(p, raw) : null;
       if (hit && hit.e) {
         if (!await lock(db, row, i, { c: hit.e.name, t: hit.e.tier, h: hit.how, r: raw }, now)) {
@@ -302,6 +364,23 @@ export async function handle(request, env, opts = {}) {
       if (!raw) return out({ ok: false, why: 'empty' });
       await db.prepare('UPDATE plays SET last_try = ?1 WHERE day = ?2 AND dev = ?3 AND idx = ?4').bind(now, day, dev, i).run();
       return out({ ok: false, why: hit && hit.amb ? 'amb' : 'no', raw });
+    }
+
+    if (method === 'POST' && route === 'suggest') {
+      // "missing an answer?" reports, only after finishing today's climb; the owner reviews them in D1
+      const i = intArg(b.i, 0, 6);
+      if (i === null) throw new HttpError(400, 'bad_index');
+      const row = await getPlay(db, day, dev);
+      if (!row || !row.done) throw new HttpError(409, 'not_done');
+      const text = SAFE.clean(typeof b.text === 'string' ? b.text.slice(0, 200) : '').slice(0, 60);
+      if (text.length < 2) throw new HttpError(400, 'too_short');
+      const p = P[(await orderFor(db, day))[i]];
+      const hit = match(p, text);
+      if (hit && hit.e) return out({ ok: false, why: 'listed', canon: hit.e.name });
+      const mine = await db.prepare('SELECT COUNT(*) AS n FROM suggestions WHERE dev = ?1 AND day = ?2').bind(dev, day).first();
+      if (mine.n >= 10) throw new HttpError(429, 'slow');
+      await db.prepare('INSERT INTO suggestions (day, prompt, text, dev, t) VALUES (?1, ?2, ?3, ?4, ?5)').bind(day, p.id, text, dev, now).run();
+      return out({ ok: true });
     }
 
     throw new HttpError(404, 'not_found');
