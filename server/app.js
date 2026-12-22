@@ -77,10 +77,32 @@ const SCHEMA = [
   'CREATE TABLE IF NOT EXISTS limits (k TEXT PRIMARY KEY, n INTEGER NOT NULL, exp INTEGER NOT NULL)',
   'CREATE TABLE IF NOT EXISTS banned (dev TEXT PRIMARY KEY, note TEXT)',
 ];
+/* Cloudflare's database occasionally drops a query (network blip, cold replica). Reads are safe to
+ * repeat, so each SELECT gets up to two quick retries; writes are never repeated. */
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+async function again(fn) {
+  for (let k = 0; ; k++) {
+    try { return await fn(); } catch (e) { if (k >= 2) throw e; await sleep(60 * (k + 1)); }
+  }
+}
+export function resilient(db) {
+  const wrap = (sql, st) => {
+    const read = /^\s*SELECT\b/i.test(sql);
+    return {
+      bind: (...a) => wrap(sql, st.bind(...a)),
+      first: () => (read ? again(() => st.first()) : st.first()),
+      all: () => (read ? again(() => st.all()) : st.all()),
+      run: () => st.run(),
+      raw: st,
+    };
+  };
+  return { base: db, prepare: (sql) => wrap(sql, db.prepare(sql)), batch: (list) => db.batch(list.map((x) => x.raw || x)) };
+}
 const ready = new WeakMap();
 function ensureSchema(db) {
-  if (!ready.has(db)) ready.set(db, db.batch(SCHEMA.map((s) => db.prepare(s))).catch((e) => { ready.delete(db); throw e; }));
-  return ready.get(db);
+  const key = db.base || db;
+  if (!ready.has(key)) ready.set(key, db.batch(SCHEMA.map((s) => db.prepare(s))).catch((e) => { ready.delete(key); throw e; }));
+  return ready.get(key);
 }
 
 /* fixed-window counter; returns false once k has been hit more than max times in the window */
@@ -183,7 +205,7 @@ export async function handle(request, env, opts = {}) {
   const url = new URL(request.url);
   const route = url.pathname.replace(/^\/api\/?/, '').replace(/\/$/, '');
   const method = request.method;
-  const db = env.DB;
+  const db = env.DB && resilient(env.DB);
   let setCookie = null;
   try {
     if (method !== 'GET' && method !== 'POST') throw new HttpError(405, 'method');

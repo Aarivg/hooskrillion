@@ -239,3 +239,22 @@ test('hidden and banned climbs drop off the board; a forged cookie is just a new
   assert.equal(w.env.DB.raw.prepare('SELECT COUNT(*) AS n FROM plays WHERE dev LIKE ?').get('%' + a.cookie.split('=')[1] + '%').n, 0,
     'raw device tokens are never stored');
 });
+
+test('a dropped database read is retried instead of failing the request', async () => {
+  const w = world(), p = w.player();
+  await p.start('Steady'); await climb(w, p);
+  const real = w.env.DB.prepare;
+  let drops = 0;
+  w.env.DB.prepare = (sql) => {
+    const st = real(sql);
+    if (!/^\s*SELECT/i.test(sql)) return st;
+    const flaky = (s) => ({ ...s, bind: (...a) => flaky(s.bind(...a)),
+      all: async () => { if (drops++ % 2 === 0) throw new Error('D1_ERROR: Network connection lost.'); return s.all(); },
+      first: async () => { if (drops++ % 2 === 0) throw new Error('D1_ERROR: Network connection lost.'); return s.first(); } });
+    return flaky(st);
+  };
+  const b = await p.get('board');
+  assert.equal(b.status, 200);
+  assert.equal(b.data.rows[0].name, 'Steady');
+  assert.ok(drops > 1);
+});
