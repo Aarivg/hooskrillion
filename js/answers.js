@@ -1,6 +1,6 @@
 /* Answer bank format
  *
- * Each prompt lives in js/data/*.js and is pushed onto P:
+ * Each prompt is one row of the server's bank:
  *   {id, q, strip, a, tight?, no?}
  *   id     stable key. Saved scores reference it, so never rename one.
  *   q      the prompt text players see.
@@ -13,8 +13,6 @@
  */
 const P=[];
 
-/* P is kept in this order. Launch day (Dec 21 2026) was shuffled over the first 19 only, so never
- * reorder or remove those; append new ids at the end. Later days are picked by the server and saved,
- * so adding prompts never changes a day that has already started. */
-const PROMPT_ORDER=["corner", "soc", "lib", "dine", "acap", "dorm", "venue", "school", "acc", "poe", "pres", "county", "city", "champs", "sport", "title", "greek", "uvapres", "av",
-  "vapub", "vapriv", "river", "vapark", "hwy", "preshome", "hoopcoach", "fbcoach", "major", "albe", "bldg", "gov", "nba", "street", "border", "dmb", "dmbm", "honor", "pubivy", "vanick", "symbol", "orig", "t19", "region", "signers", "capital", "soccer", "ski", "nps", "tribe", "lake", "tomb", "skyline", "tcoach"];
+/* The real bank is not in this repo. It lives in the game's Cloudflare database (table `bank`, ordered
+ * by `pos`), and the server loads it with setBank(). Never reorder or remove a prompt: saved days refer
+ * to prompts by id, and launch day was shuffled over the first 19 in bank order. Append new ones. */

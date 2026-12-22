@@ -16,7 +16,8 @@
  *   hidden/banned entries are dropped from the board (moderation runs in the D1 console, so there is
  *   no admin endpoint to attack)
  */
-import { TIERS, P, match, SAFE, planDay } from './bank.gen.js';
+import { TIERS, P, setBank, validPrompt, match, SAFE, planDay } from './bank.gen.js';
+import { SEED } from './seed.gen.js';
 
 export const CLOCK = 25000;        // ms per prompt
 export const GRACE = 1500;         // network slack after the clock hits zero
@@ -45,7 +46,30 @@ function msToNextDay(now) {
 /* A day's prompts (indexes into P). Picked once, saved in the days table, and read back from then on,
  * so adding prompts to the bank never changes a day that has started. */
 const ORDERS = new WeakMap();   // per database, so tests (and any second binding) never share a cache
-const PID = new Map(P.map((p, i) => [p.id, i]));
+let PID = new Map();
+
+/* The answer bank lives in the database (table bank), never in this repo. Loaded on first use and
+ * refreshed every 10 minutes, so prompts added in the D1 console go live without a deploy. */
+const BANK_TTL = 600000;
+let bankAt = 0, bankLoad = null;
+async function ensureBank(db, now) {
+  if (P.length && now - bankAt < BANK_TTL) return;
+  if (!bankLoad) bankLoad = (async () => {
+    let { results } = await db.prepare('SELECT data FROM bank ORDER BY pos').all();
+    if (!results.length && SEED.length) {                       // first run only: copy the bundled bank in
+      await db.batch(SEED.map((p, i) => db.prepare('INSERT OR IGNORE INTO bank (id, pos, data) VALUES (?1, ?2, ?3)').bind(p.id, i, JSON.stringify(p))));
+      ({ results } = await db.prepare('SELECT data FROM bank ORDER BY pos').all());
+    }
+    const raw = results.map((r) => { try { return JSON.parse(r.data); } catch { return null; } });
+    const bad = raw.filter((p) => !validPrompt(p)).length;
+    if (bad) console.error(`bank: skipped ${bad} malformed prompt(s)`);
+    if (!raw.some(validPrompt)) { if (P.length) return; throw new HttpError(503, 'no_bank'); }   // keep the old bank if a reload goes wrong
+    setBank(raw);
+    PID = new Map(P.map((p, i) => [p.id, i]));
+    bankAt = now;
+  })().finally(() => { bankLoad = null; });
+  await bankLoad;
+}
 export async function orderFor(db, day) {
   const key = db.base || db;
   if (!ORDERS.has(key)) ORDERS.set(key, new Map());
@@ -96,6 +120,7 @@ const SCHEMA = [
   'CREATE TABLE IF NOT EXISTS limits (k TEXT PRIMARY KEY, n INTEGER NOT NULL, exp INTEGER NOT NULL)',
   'CREATE TABLE IF NOT EXISTS banned (dev TEXT PRIMARY KEY, note TEXT)',
   'CREATE TABLE IF NOT EXISTS days (day TEXT PRIMARY KEY, ids TEXT NOT NULL)',
+  'CREATE TABLE IF NOT EXISTS bank (id TEXT PRIMARY KEY, pos INTEGER NOT NULL, data TEXT NOT NULL)',
   `CREATE TABLE IF NOT EXISTS suggestions (id INTEGER PRIMARY KEY AUTOINCREMENT, day TEXT NOT NULL, prompt TEXT NOT NULL,
      text TEXT NOT NULL, dev TEXT NOT NULL, t INTEGER NOT NULL)`,
   'CREATE INDEX IF NOT EXISTS suggestions_dev ON suggestions (dev, day)',
@@ -277,6 +302,7 @@ export async function handle(request, env, opts = {}) {
     }
     if (!db) throw new HttpError(503, 'no_db');
     await ensureSchema(db);
+    await ensureBank(db, now);
 
     // device id: a random 256-bit token in an HttpOnly cookie; the database only ever sees its hash
     const m = (request.headers.get('Cookie') || '').match(/(?:^|;\s*)__Host-hk=([A-Za-z0-9_-]{43})(?:;|$)/);

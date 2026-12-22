@@ -1,46 +1,50 @@
+// Matching behaviour, on the made-up sample bank (so it never depends on the real answers).
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { load } from './load.mjs';
+import { SAMPLE_BANK } from './fixtures/sample-bank.mjs';
 
-const { P, match } = load();
+const { P, match } = load(SAMPLE_BANK);
 const ask = (id, raw) => {
   const m = match(P.find((p) => p.id === id), raw);
   return m ? (m.amb ? 'AMBIGUOUS' : m.e.name) : null;
 };
 
 test('exact names and aliases', () => {
-  assert.equal(ask('corner', 'lemongrass'), 'Lemongrass');
-  assert.equal(ask('corner', 'bodos'), "Bodo's Bagels");
-  assert.equal(ask('dine', 'O hill'), 'Observatory Hill Dining Hall');
-  assert.equal(ask('lib', 'alderman'), 'Shannon Library (formerly Alderman)');
-  assert.equal(ask('acc', 'hokies'), 'Virginia Tech');
-  assert.equal(ask('av', 'pavilion 7'), 'Pavilion VII');
-  assert.equal(ask('sport', "women's rowing"), 'Rowing');
+  assert.equal(ask('cafe', 'lemon leaf'), 'Lemon Leaf');
+  assert.equal(ask('cafe', 'BAGELS'), 'Bagel Barn');
+  assert.equal(ask('cafe', 'white kettle'), 'The White Kettle');
+  assert.equal(ask('halls', 'seven'), 'Hall 7');
+  assert.equal(ask('rivals', 'techies'), 'Rival Tech');
 });
 
 test('autocorrect fixes close spellings', () => {
-  assert.equal(ask('corner', 'lemon grass'), 'Lemongrass');
-  assert.equal(ask('corner', 'White Spott'), 'The White Spot');
-  assert.equal(ask('poe', 'the tel tale heart'), 'The Tell-Tale Heart');
-  assert.equal(ask('soc', 'sevn society'), 'Seven Society');
-  assert.equal(ask('uvapres', 'James Morris Pagx'), 'James Morris Page');
+  assert.equal(ask('cafe', 'lemon leef'), 'Lemon Leaf');
+  assert.equal(ask('cafe', 'Copper Spon'), 'Copper Spoon');
+  assert.equal(ask('books', 'the tel tale lantern'), 'The Tell-Tale Lantern');
+  assert.equal(ask('rivals', 'Far Colege'), 'Far College');
 });
 
 test('unique partial names are accepted', () => {
-  assert.equal(ask('poe', 'usher'), 'The Fall of the House of Usher');
-  assert.equal(ask('pres', 'zach taylor'), 'Zachary Taylor');
+  assert.equal(ask('books', 'ashton'), 'The Fall of the Tower of Ashton');
+  assert.equal(ask('cafe', 'blue moon'), 'Blue Moon Diner');
 });
 
 test('ambiguous input asks for more detail', () => {
-  assert.equal(ask('corner', 'pizza'), 'AMBIGUOUS');
-  assert.equal(ask('uvapres', 'harrison'), 'AMBIGUOUS');
-  assert.equal(ask('county', 'king'), 'AMBIGUOUS');
-  assert.equal(ask('greek', 'sigma'), 'AMBIGUOUS');
+  assert.equal(ask('cafe', 'pizza'), 'AMBIGUOUS');
+  assert.equal(ask('halls', 'north'), 'AMBIGUOUS');
 });
 
-test('wrong answers are rejected', () => {
-  assert.equal(ask('acc', 'virginia'), null);
-  assert.equal(ask('title', 'field hockey'), null);
-  assert.equal(ask('corner', 'definitely not real'), null);
-  assert.equal(ask('greek', 'sig ep'), null);
+test('numbers never autocorrect into other numbers', () => {
+  assert.equal(ask('halls', 'hall 71'), 'Hall 71');
+  assert.equal(ask('halls', 'hall 17'), 'Hall 17');
+  assert.equal(ask('halls', 'hall 77'), null);
+});
+
+test('tight lists autocorrect less, blocked words never match, nonsense is rejected', () => {
+  assert.equal(ask('greek', 'alpa betta'), null, 'two typos is too far on a tight list');
+  assert.equal(ask('greek', 'alpha betta'), 'Alpha Beta');
+  assert.equal(ask('greek', 'sigma'), 'AMBIGUOUS');
+  assert.equal(ask('rivals', 'home'), null);
+  assert.equal(ask('cafe', 'definitely not real'), null);
 });

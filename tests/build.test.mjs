@@ -3,7 +3,10 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
-import { P } from '../server/bank.gen.js';
+import { P, setBank } from '../server/bank.gen.js';
+import { BANK } from './bank-source.mjs';
+
+setBank(BANK);
 
 execFileSync(process.execPath, ['scripts/build.mjs'], { stdio: 'pipe' });
 const app = readFileSync('dist/app.js', 'utf8'), html = readFileSync('dist/index.html', 'utf8'), headers = readFileSync('dist/_headers', 'utf8');
@@ -11,7 +14,7 @@ const app = readFileSync('dist/app.js', 'utf8'), html = readFileSync('dist/index
 test('no rare answer reaches the browser', () => {
   const esc = (x) => x.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   for (const p of P) for (const e of p.list) if (e.tier >= 3 && e.name.length >= 6) assert.ok(!new RegExp(`(^|\\W)${esc(e.name)}(\\W|$)`).test(app), e.name);
-  assert.ok(!/P\.push\(|PROMPT_ORDER|pick7/.test(app));
+  assert.ok(!/setBank|prepPrompt|planDay|pick7/.test(app), 'no bank or scheduling code in the browser');
   assert.ok(!html.includes('|5|') && !html.includes('|6|'));
 });
 

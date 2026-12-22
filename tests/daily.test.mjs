@@ -1,9 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { load } from './load.mjs';
+import { USING_REAL_BANK } from './bank-source.mjs';
 import { dayKey, dayNum } from '../server/app.js';
 
-test('launch day (#1, Dec 21 2026) keeps the prompts players already saw', () => {
+test('launch day (#1, Dec 21 2026) keeps the prompts players already saw', { skip: !USING_REAL_BANK && 'needs the real bank' }, () => {
   assert.equal(dayNum('2026-12-21'), 1);
   const { planDay } = load();
   assert.deepEqual(Array.from(planDay('2026-12-21', [])), ['venue', 'uvapres', 'title', 'dine', 'soc', 'acc', 'city']);
@@ -17,8 +18,9 @@ test('the day rolls over at midnight in Charlottesville, not UTC', () => {
   assert.equal(dayNum('2027-12-21'), 366);
 });
 
-test('a year of days: 7 distinct prompts, no group pairs, every prompt rests at least 5 days', () => {
+test('a year of days: 7 distinct prompts, no group pairs, every prompt rests between uses', () => {
   const { P, planDay, GROUPS } = load();
+  const rest = Math.max(1, Math.floor((P.length - 14) / 7)) + 1;   // 6 days with the real 53-prompt bank
   const days = [], seen = new Map();
   const d = new Date(Date.UTC(2026, 11, 21));
   for (let k = 0; k < 365; k++, d.setUTCDate(d.getUTCDate() + 1)) {
@@ -29,7 +31,7 @@ test('a year of days: 7 distinct prompts, no group pairs, every prompt rests at 
       const groups = ids.map((id) => GROUPS[id]).filter(Boolean);
       assert.equal(new Set(groups).size, groups.length, `${key}: two prompts from one group`);
     }
-    for (const id of ids) { if (seen.has(id)) assert.ok(k - seen.get(id) >= 6, `${id} back after ${k - seen.get(id)} days`); seen.set(id, k); }
+    for (const id of ids) { if (seen.has(id)) assert.ok(k - seen.get(id) >= rest, `${id} back after ${k - seen.get(id)} days`); seen.set(id, k); }
     days.push(ids);
   }
   assert.equal(seen.size, P.length, 'every prompt gets used');

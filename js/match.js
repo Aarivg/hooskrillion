@@ -1,18 +1,26 @@
 /* Answer matching: exact names and aliases first, then a conservative autocorrect,
  * then unique partial names ("usher" -> The Fall of the House of Usher). */
 
-// Lock the prompt order no matter which data file loaded first.
-P.sort((a,b)=>PROMPT_ORDER.indexOf(a.id)-PROMPT_ORDER.indexOf(b.id));
-
 const norm=s=>String(s).toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g,'').replace(/&/g,' and ').replace(/['’`.]/g,'').replace(/[^a-z0-9]+/g,' ').trim();
 const stripW=(s,ws)=>{const t=s.split(' ').filter(w=>!ws.includes(w)&&!['the','a','an'].includes(w)).join(' ');return t||s};
 function lev(a,b){if(a===b)return 0;const m=a.length,n=b.length;if(!m||!n)return m||n;let p=Array.from({length:n+1},(_,i)=>i);for(let i=1;i<=m;i++){const c=[i];for(let j=1;j<=n;j++)c[j]=Math.min(p[j]+1,c[j-1]+1,p[j-1]+(a[i-1]===b[j-1]?0:1));p=c}return p[n]}
 const digits=s=>(s.match(/\d+/g)||[]).join(',');
-for(const p of P){
+/* parse one raw prompt {id,q,strip,a,tight?,no?} into its answer list and match keys */
+function prepPrompt(raw){
+  const p={...raw,strip:raw.strip||[]};
   p.list=p.a.split(';').map(r=>{const f=r.split('|');return{name:f[0],tier:TMAP[+f[1]],al:f.slice(2)}});
   p.keys=[];
   for(const e of p.list)for(const k of [e.name,...e.al]){const n=norm(k);if(!n)continue;p.keys.push([n,e]);const s=stripW(n,p.strip);if(s!==n)p.keys.push([s,e])}
+  return p;
 }
+/* a prompt is usable only if every tier is 1-6 and exactly one answer is the daily gem (6) */
+function validPrompt(raw){
+  if(!raw||typeof raw.id!=='string'||typeof raw.q!=='string'||typeof raw.a!=='string')return false;
+  const t=raw.a.split(';').map(r=>+r.split('|')[1]);
+  return t.every(x=>x>=1&&x<=6)&&t.filter(x=>x===6).length===1;
+}
+/* load the bank (an ordered list of raw prompts) into P, skipping any malformed prompt */
+function setBank(list){P.length=0;for(const raw of list)if(validPrompt(raw))P.push(prepPrompt(raw));return P}
 /* returns {e,how} | {amb:true} | null */
 function match(p,raw){
   const n=norm(raw);if(!n||(p.no&&p.no.includes(n)))return null;const s=stripW(n,p.strip);

@@ -3,3 +3,6 @@ dist/
 .DS_Store
 *.log
 .wrangler/
+
+# the real answer bank: lives in the Cloudflare database, never in git
+private/

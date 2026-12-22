@@ -3,7 +3,10 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { handle, orderFor, dayKey, CLOCK, GRACE } from '../server/app.js';
-import { P, TIERS, planDay } from '../server/bank.gen.js';
+import { P, TIERS, planDay, setBank } from '../server/bank.gen.js';
+import { BANK } from './bank-source.mjs';
+
+setBank(BANK);
 import { memoryD1 } from './d1.mjs';
 
 const ORIGIN = 'https://hooskrillion.test';
@@ -17,6 +20,10 @@ const ALL_ANSWERS = P.flatMap((p) => p.list.map((e) => e.name)).filter((n) => n.
 
 function world(limits) {
   const env = { DB: memoryD1() }, clock = { t: T0 };
+  // each test database starts with the test bank, the way the live database holds the real one
+  env.DB.raw.exec('CREATE TABLE IF NOT EXISTS bank (id TEXT PRIMARY KEY, pos INTEGER NOT NULL, data TEXT NOT NULL)');
+  const ins = env.DB.raw.prepare('INSERT INTO bank (id, pos, data) VALUES (?, ?, ?)');
+  BANK.forEach((p, i) => ins.run(p.id, i, JSON.stringify(p)));
   async function call({ method = 'GET', path, body, cookie, origin = ORIGIN, ip = '203.0.113.7', ctype = 'application/json', raw }) {
     const headers = new Headers({ 'CF-Connecting-IP': ip });
     if (cookie) headers.set('Cookie', cookie);
@@ -324,4 +331,14 @@ test('someone who just finished always sees counts that include their own climb'
   const s = (await b.get('state')).data;
   assert.equal(s.climbers, 2);
   assert.equal(s.said[0][common(0)], 2);
+});
+
+test('the bank comes from the database, and malformed rows are skipped', async () => {
+  const w = world(), p = w.player();
+  w.env.DB.raw.prepare('INSERT INTO bank (id, pos, data) VALUES (?, ?, ?)').run('broken', 999, '{"id":"broken","q":"Q","a":"A|1"}');
+  w.clock.t += 11 * 60000;                               // past the 10-minute refresh
+  const s = await p.get('state');
+  assert.equal(s.status, 200);
+  assert.ok(!P.some((x) => x.id === 'broken'));
+  assert.equal(P.length, BANK.length);
 });

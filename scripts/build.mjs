@@ -3,7 +3,7 @@
 //   app.js       every browser script, wrapped in one block so nothing leaks onto window
 //   style.css    the stylesheet
 //   assets/, plus _headers, _routes.json and robots.txt from public/
-// It also regenerates server/bank.gen.js, the only place the answer bank goes.
+// It also regenerates server/bank.gen.js (matching code only; the answers live in the database).
 // The browser bundle is checked to make sure no answer data slipped in.
 import { readFileSync, writeFileSync, mkdirSync, cpSync, existsSync, rmSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -29,15 +29,17 @@ const banned = ['js/answers.js', 'js/match.js', 'js/shuffle.js'];
 for (const f of files) if (banned.includes(f) || f.startsWith('js/data/')) throw new Error(`${f} holds answer data and must never ship to browsers`);
 const js = `'use strict';\n{\n${files.map((f) => `/* ---- ${f} ---- */\n${read(f)}`).join('\n')}}\n`.replaceAll('%%HOST%%', host);
 
-// belt and braces: no answer-bank record may appear in the browser bundle, and at most a few answer names
-// (ordinary words like "Charlottesville" in comments) may show up by coincidence
-const bank = await import(`data:text/javascript;base64,${Buffer.from(bankSource()).toString('base64')}`);
+// belt and braces: no answer-bank record may appear in the browser bundle. When the owner's private copy
+// of the bank is on this machine, also check that none of its rarer answers leaked in.
 if (/[A-Za-z)'.]\|[1-6](\||;|`)/.test(js)) throw new Error('answer-bank records leaked into app.js');
-const tierNames = new Set(bank.TIERS.map((t) => t.n));
-const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-const seen = bank.P.flatMap((p) => p.list).map((e) => e.name)
-  .filter((n) => n.length >= 8 && !tierNames.has(n) && new RegExp(`(^|[^\\w])${esc(n)}([^\\w]|$)`).test(js));
-if (seen.length > 3) throw new Error(`answers leaked into app.js: ${seen.join(', ')}`);
+const privateBank = join(root, 'private/bank.json');
+if (existsSync(privateBank)) {
+  const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const rare = JSON.parse(readFileSync(privateBank, 'utf8')).flatMap((p) => p.a.split(';').map((r) => r.split('|')))
+    .filter((f) => +f[1] >= 4 && f[0].length >= 6).map((f) => f[0]);
+  const seen = rare.filter((n) => new RegExp(`(^|[^\\w])${esc(n)}([^\\w]|$)`).test(js));
+  if (seen.length) throw new Error(`answers leaked into app.js: ${seen.join(', ')}`);
+}
 
 const css = read('css/style.css');
 rmSync(out, { recursive: true, force: true });
