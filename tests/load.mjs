@@ -6,11 +6,11 @@ import vm from 'node:vm';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const files = ['js/tiers.js', 'js/answers.js', 'js/data/grounds.js', 'js/data/culture.js', 'js/data/virginia.js',
-  'js/match.js', 'js/shuffle.js', 'js/safety.js'];
+  'js/data/more.js', 'js/match.js', 'js/shuffle.js', 'js/safety.js'];
 
 export function load() {
   const ctx = { console };
   vm.createContext(ctx);
   const src = files.map((f) => readFileSync(join(root, f), 'utf8')).join('\n;\n');
-  return vm.runInContext(`${src}\n;({P,TIERS,TMAP,PROMPT_ORDER,match,norm,SAFE,pick7,hash,GRP})`, ctx);
+  return vm.runInContext(`${src}\n;({P,TIERS,TMAP,PROMPT_ORDER,match,norm,SAFE,pick7,planDay,hash,GRP,GROUPS})`, ctx);
 }

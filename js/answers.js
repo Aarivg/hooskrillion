@@ -13,6 +13,8 @@
  */
 const P=[];
 
-/* The daily shuffle runs over P in this order. Changing it (or adding a prompt anywhere but the end)
- * reshuffles every future day and invalidates scores already posted today. Append new ids at the end. */
-const PROMPT_ORDER=["corner", "soc", "lib", "dine", "acap", "dorm", "venue", "school", "acc", "poe", "pres", "county", "city", "champs", "sport", "title", "greek", "uvapres", "av"];
+/* P is kept in this order. Launch day (Dec 21 2026) was shuffled over the first 19 only, so never
+ * reorder or remove those; append new ids at the end. Later days are picked by the server and saved,
+ * so adding prompts never changes a day that has already started. */
+const PROMPT_ORDER=["corner", "soc", "lib", "dine", "acap", "dorm", "venue", "school", "acc", "poe", "pres", "county", "city", "champs", "sport", "title", "greek", "uvapres", "av",
+  "vapub", "vapriv", "river", "vapark", "hwy", "preshome", "hoopcoach", "fbcoach", "major", "albe", "bldg", "gov", "nba", "street", "border", "dmb", "dmbm", "honor", "pubivy", "vanick", "symbol", "orig", "t19", "region", "signers", "capital", "soccer", "ski", "nps", "tribe", "lake", "tomb", "skyline", "tcoach"];
