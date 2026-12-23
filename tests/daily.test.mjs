@@ -20,7 +20,7 @@ test('the day rolls over at midnight in Charlottesville, not UTC', () => {
 
 test('a year of days: 7 distinct prompts, no group pairs, every prompt rests between uses', () => {
   const { P, planDay, GROUPS } = load();
-  const rest = Math.max(1, Math.floor((P.length - 14) / 7)) + 1;   // 6 days with the real 53-prompt bank
+  const rest = Math.max(1, Math.min(10, Math.floor((P.length - 21) / 7))) + 1;   // 11 days with the real 99-prompt bank
   const days = [], seen = new Map();
   const d = new Date(Date.UTC(2026, 11, 21));
   for (let k = 0; k < 365; k++, d.setUTCDate(d.getUTCDate() + 1)) {
