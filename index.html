@@ -9,6 +9,12 @@
 <meta name="theme-color" content="#0b1430">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%230b1430'/%3E%3Cpath d='M5 17a11 9 0 0 1 22 0z' fill='%23eef0f4'/%3E%3Crect x='6' y='17' width='20' height='10' fill='%237a3428'/%3E%3Crect x='14' y='6' width='4' height='3' fill='%23f07a12'/%3E%3C/svg%3E">
 <link rel="canonical" href="%%SITE%%">
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="apple-touch-icon" href="/assets/icon-180.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Hooskrillion">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="HOOSKRILLION">
 <meta property="og:title" content="HOOSKRILLION · The UVA deep-cut trivia climb">
@@ -37,6 +43,7 @@
     <p>7 prompts, 25 seconds each. If an answer isn’t on the list, keep guessing until the clock runs out. Close spellings are autocorrected.</p>
     <p>Valid answers only, and the rarer the better. Every point lifts your Hoo up the Rotunda: 700 points reaches the top, 77 ft up.</p>
     <p>One climb per person per day: the same 7 prompts for everyone, new set at midnight. Every accepted answer for each prompt is revealed after your seventh answer.</p>
+    <p>Start a group from the leaderboard to compete with your hall, club or friends, and replay past days any time with practice mode.</p>
     <div class="ladder" id="ladder"></div>
     <p class="fine">Unofficial fan game, not affiliated with the University of Virginia. Inspired by Krillion and Berkrillion. A cookie keeps today’s climb and your streak in this browser; visits are counted anonymously.</p>
   </div>
@@ -45,20 +52,49 @@
 <main id="stage">
   <aside class="card" id="lb">
     <h2 class="px">Leaderboard · <span id="lbNum">#1</span></h2>
+    <div class="tabs" id="lbTabs" role="group" aria-label="Leaderboards"></div>
     <ol id="lbList"></ol>
     <p id="lbNote">Connecting to today's climbers…</p>
+    <div id="grpTools" class="gtools" hidden>
+      <button class="mini px" id="grpInvite" type="button">Invite friends</button>
+      <span class="gcode">Code <b class="px" id="grpCode"></b></span>
+      <button class="mini px" id="grpLeave" type="button">Leave</button>
+    </div>
+    <p id="grpMsg" class="sugmsg" role="status"></p>
+    <div id="grpPanel" class="gpanel" hidden>
+      <form id="grpNew" autocomplete="off">
+        <label for="grpName">Start a group</label>
+        <p class="hint">A private board for your hall, club or group chat. You get a link to share.</p>
+        <div class="row"><input id="grpName" class="in" maxlength="20" placeholder="Group name"><button class="mini px" type="submit">Start</button></div>
+        <p id="grpNewMsg" class="sugmsg" role="status"></p>
+      </form>
+      <form id="grpJoin" autocomplete="off">
+        <label for="grpJoinCode">Have a code?</label>
+        <div class="row"><input id="grpJoinCode" class="in" maxlength="6" placeholder="6-letter code" autocapitalize="characters"><button class="mini px" type="submit">Join</button></div>
+        <p id="grpJoinMsg" class="sugmsg" role="status"></p>
+      </form>
+    </div>
   </aside>
 
   <section id="main">
     <!-- HOME -->
     <div id="home" class="card">
+      <div id="invite" class="invite" hidden></div>
       <label for="nameIn">Your name</label>
       <input id="nameIn" class="in" maxlength="20" placeholder="Anonymous Hoo" autocomplete="nickname">
       <p class="hint">Add a name to show up on the leaderboard. Keep it clean: names are checked before they post.</p>
       <p id="nameErr" role="alert"></p>
       <button class="go px" id="startBtn">▲ Begin climb ▲</button>
       <span class="stamp" id="stamp"></span>
+      <p class="streak" id="streakNote"></p>
+      <button class="ghost px wide" id="pracBtn" type="button">Practice past climbs</button>
       <div id="recap" class="recap" hidden></div>
+      <details class="move" id="moveIn">
+        <summary>Have a transfer code?</summary>
+        <form id="moveForm" class="row" autocomplete="off"><input id="moveCode" class="in" maxlength="9" placeholder="ABCD-2345" autocapitalize="characters" aria-label="Transfer code"><button class="mini px" type="submit">Move</button></form>
+        <p class="hint">Brings your climbs and streak over from another browser or device. It replaces anything played in this one.</p>
+        <p id="moveMsg" class="sugmsg" role="status"></p>
+      </details>
     </div>
   </section>
 
@@ -105,6 +141,61 @@
   <p id="copied"></p>
   <div id="shareBox"></div>
   <p id="nextGame" class="next"></p>
+  <div id="a2hs" class="tip" hidden>
+    <button class="x" id="a2hsX" type="button" aria-label="Dismiss">✕</button>
+    <p class="px th">Make it a daily habit</p>
+    <div id="a2hsIOS">
+      <p>Add HOOSKRILLION to your Home Screen: tap <b>Share</b>, then <b>Add to Home Screen</b>.</p>
+      <p class="hint">The Home Screen app keeps its own data, so grab a code first and enter it the first time you open it there. Your streak comes with you.</p>
+      <button class="mini px" id="a2hsCode" type="button">Get my code</button>
+      <p id="a2hsOut" class="mcode"></p>
+    </div>
+    <button class="mini px" id="a2hsBtn" type="button" hidden>Add to Home Screen</button>
+  </div>
+  <button class="ghost px wide" id="dPrac" type="button">Practice past climbs</button>
+  <details class="move">
+    <summary>Move your streak to another device</summary>
+    <button class="mini px" id="moveGet" type="button">Get a transfer code</button>
+    <p id="moveOut" class="mcode"></p>
+  </details>
+</div>
+</template>
+
+<template id="tplPrac">
+<div id="prac" class="card">
+  <div class="top"><span class="px pl">Practice</span><button class="mini px" id="xExit" type="button">✕ Back</button></div>
+  <div id="xList">
+    <p class="hint">Replay a past day’s seven prompts. Practice climbs aren’t scored, don’t touch your streak and never show up on a leaderboard.</p>
+    <div id="xDays" class="days"></div>
+  </div>
+  <div id="xPlay" hidden>
+    <div class="top"><span class="px pl" id="xnum">Prompt 1 of 7</span><span class="dots" id="xdots"></span></div>
+    <div id="xq"></div>
+    <p class="hint2 px">▲ practice · not scored ▲</p>
+    <form id="xf" class="row" autocomplete="off">
+      <div class="ring" aria-hidden="true"><svg viewBox="0 0 44 44"><circle cx="22" cy="22" r="19" class="rt"/><circle cx="22" cy="22" r="19" class="rf" id="xringF"/></svg><span class="px" id="xclock">25</span></div>
+      <input id="xIn" class="in" maxlength="60" placeholder="type one answer…" aria-label="Your answer">
+      <button class="go px" id="xSub">Climb</button>
+    </form>
+    <div id="xbar"><div id="xfill"></div></div>
+    <p id="xrej" role="status" aria-live="polite"></p>
+    <div id="xans">
+      <span class="badge px" id="xbadge"></span>
+      <div class="pts px" id="xpts"></div>
+      <div class="canon" id="xcanon"></div>
+      <p class="typed" id="xtyped"></p>
+      <p class="why" id="xwhy"></p>
+      <button class="go px" id="xNext">Next ▲</button>
+    </div>
+  </div>
+  <div id="xDone" hidden>
+    <div class="top"><span class="px" id="xTitle"></span></div>
+    <div class="total px" id="xTotal"></div>
+    <div id="xFt"></div>
+    <p class="reveal">Tap a prompt to see every accepted answer.</p>
+    <ul class="res" id="xRes"></ul>
+    <div class="btns"><button class="go px" id="xAgain" type="button">Practice another day</button></div>
+  </div>
 </div>
 </template>
 
@@ -122,6 +213,7 @@
 <script src="js/pow.js"></script>
 <script src="js/board.js"></script>
 <script src="js/game.js"></script>
+<script src="js/practice.js"></script>
 <script src="js/main.js"></script>
 <!-- endbuild -->
 </body>

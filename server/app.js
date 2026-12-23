@@ -16,7 +16,7 @@
  *   hidden/banned entries are dropped from the board (moderation runs in the D1 console, so there is
  *   no admin endpoint to attack)
  */
-import { TIERS, P, setBank, validPrompt, match, SAFE, planDay } from './bank.gen.js';
+import { TIERS, P, setBank, validPrompt, match, SAFE, planDay, LAUNCH_DAY } from './bank.gen.js';
 
 export const CLOCK = 25000;        // ms per prompt
 export const GRACE = 1500;         // network slack after the clock hits zero
@@ -24,7 +24,8 @@ export const COOL = 700;           // ms between wrong guesses
 export const POW_BITS = 18;        // ~260k hashes: a second or two on a phone, a real cost to a script
 // per network per hour. Generous on purpose: much of campus Wi-Fi shares a few public addresses,
 // and the proof of work already makes floods expensive.
-export const LIMITS = { start: 1000, challenge: 2000 };
+export const LIMITS = { start: 1000, challenge: 2000, group: 60, join: 300, practice: 3000, transfer: 30 };
+export const GROUP = { maxOwned: 10, maxJoined: 15, maxMembers: 2000, board: 50 };
 const TZ = 'America/New_York';     // the day rolls over at midnight in Charlottesville
 const LAUNCH = Date.UTC(2026, 11, 21);
 const COOKIE = '__Host-hk';
@@ -119,6 +120,11 @@ const SCHEMA = [
   `CREATE TABLE IF NOT EXISTS suggestions (id INTEGER PRIMARY KEY AUTOINCREMENT, day TEXT NOT NULL, prompt TEXT NOT NULL,
      text TEXT NOT NULL, dev TEXT NOT NULL, t INTEGER NOT NULL)`,
   'CREATE INDEX IF NOT EXISTS suggestions_dev ON suggestions (dev, day)',
+  'CREATE TABLE IF NOT EXISTS groups (code TEXT PRIMARY KEY, name TEXT NOT NULL, owner TEXT NOT NULL, created INTEGER NOT NULL)',
+  'CREATE INDEX IF NOT EXISTS groups_owner ON groups (owner)',
+  'CREATE TABLE IF NOT EXISTS members (code TEXT NOT NULL, dev TEXT NOT NULL, joined INTEGER NOT NULL, PRIMARY KEY (code, dev))',
+  'CREATE INDEX IF NOT EXISTS members_dev ON members (dev)',
+  'CREATE TABLE IF NOT EXISTS transfers (code TEXT PRIMARY KEY, token TEXT NOT NULL, exp INTEGER NOT NULL)',
 ];
 /* Cloudflare's database occasionally drops a query (network blip, cold replica). Reads are safe to
  * repeat, so each SELECT gets up to two quick retries; writes are never repeated. */
@@ -268,6 +274,90 @@ async function board(db, day, dev) {
   return { day, num: dayNum(day), rows, count: count.n };
 }
 
+/* ---------- groups: private leaderboards with a join code ---------- */
+const CODE_ABC = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';                 // no 0/O or 1/I mix-ups
+const newCode = (n) => Array.from(crypto.getRandomValues(new Uint8Array(n)), (b) => CODE_ABC[b & 31]).join('');
+const groupCode = (v) => (typeof v === 'string' && /^[A-Za-z2-9]{6}$/.test(v.trim()) ? v.trim().toUpperCase() : null);
+async function myGroups(db, dev) {
+  const { results } = await db.prepare(
+    `SELECT g.code, g.name, g.owner, (SELECT COUNT(*) FROM members m2 WHERE m2.code = g.code) AS n
+     FROM members m JOIN groups g ON g.code = m.code WHERE m.dev = ?1 ORDER BY m.joined`).bind(dev).all();
+  return results.map((r) => ({ code: r.code, name: r.name, n: r.n, mine: r.owner === dev }));
+}
+async function groupBoard(db, code, day, dev) {
+  const g = await db.prepare('SELECT code, name FROM groups WHERE code = ?1').bind(code).first();
+  if (!g) throw new HttpError(404, 'no_group');
+  if (!await db.prepare('SELECT 1 FROM members WHERE code = ?1 AND dev = ?2').bind(code, dev).first()) throw new HttpError(403, 'not_member');
+  const { results } = await db.prepare(
+    `SELECT p.dev, p.name, p.score FROM plays p JOIN members m ON m.dev = p.dev AND m.code = ?1
+     WHERE p.day = ?2 AND p.done = 1 AND p.hidden = 0 AND p.dev NOT IN (SELECT dev FROM banned)
+     ORDER BY p.score DESC, p.finished ASC LIMIT ?3`).bind(code, day, GROUP.board).all();
+  const n = await db.prepare('SELECT COUNT(*) AS n FROM members WHERE code = ?1').bind(code).first();
+  let rank = 0, prev = null;
+  const rows = results.map((r, i) => { if (r.score !== prev) { rank = i + 1; prev = r.score; } return { rank, name: SAFE.display(r.name), score: r.score, me: r.dev === dev }; });
+  return { day, num: dayNum(day), code, name: g.name, members: n.n, rows, count: rows.length };
+}
+
+/* ---------- practice: replay a past day, unscored ---------- */
+const dayArg = (v) => (typeof v === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v) ? v : null);
+async function practiceOrder(db, d, today) {
+  if (!d || d < LAUNCH_DAY || d >= today) throw new HttpError(404, 'no_day');
+  const row = await db.prepare('SELECT ids FROM days WHERE day = ?1').bind(d).first();
+  if (!row) throw new HttpError(404, 'no_day');
+  const order = JSON.parse(row.ids).map((id) => PID.get(id)).filter((i) => i !== undefined);
+  if (order.length !== 7) throw new HttpError(404, 'no_day');
+  return order;
+}
+
+/* ---------- share and invite pages: link previews for group chats ---------- */
+const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+const PAGE_HEADERS = {
+  'Content-Type': 'text/html; charset=utf-8',
+  'Content-Security-Policy': "default-src 'none'; img-src 'self'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+  'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'strict-origin-when-cross-origin', 'X-Frame-Options': 'DENY',
+};
+function previewPage(origin, { title, desc, url, go }) {
+  const img = `${origin}/assets/og.png`;
+  return `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>${esc(title)}</title><meta name="description" content="${esc(desc)}">
+<meta property="og:type" content="website"><meta property="og:site_name" content="HOOSKRILLION">
+<meta property="og:title" content="${esc(title)}"><meta property="og:description" content="${esc(desc)}">
+<meta property="og:url" content="${esc(url)}"><meta property="og:image" content="${img}">
+<meta property="og:image:width" content="1200"><meta property="og:image:height" content="630">
+<meta name="twitter:card" content="summary_large_image"><meta http-equiv="refresh" content="0;url=${esc(go)}">
+</head><body style="background:#050a14;color:#eef2ff;font-family:monospace;text-align:center;padding:40px">
+<p>${esc(title)}</p><p><a href="${esc(go)}" style="color:#4de3ff">Play HOOSKRILLION</a></p></body></html>`;
+}
+const PTS = [0, 10, 30, 60, 85, 100], SQ = ['⬛', '⬜', '🟦', '🟥', '🟪', '🟨'];
+/* /s/14-5432110 : day number, then the tier of each of the seven answers (0 = miss, 5 = gem) */
+export async function pages(request, env, opts = {}) {
+  const url = new URL(request.url), now = opts.now ? opts.now() : Date.now();
+  const html = (body, cache) => new Response(body, { headers: { ...PAGE_HEADERS, 'Cache-Control': cache } });
+  const home = () => Response.redirect(`${url.origin}/`, 302);
+  let m = url.pathname.match(/^\/s\/(\d{1,4})-([0-5]{7})\/?$/);
+  if (m) {
+    const num = Number(m[1]), tiers = [...m[2]].map(Number);
+    if (num < 1 || num > dayNum(dayKey(now))) return home();
+    const score = tiers.reduce((a, t) => a + PTS[t], 0), ft = (Math.min(1, score / 700) * 77).toFixed(1);
+    return html(previewPage(url.origin, { title: `HOOSKRILLION #${num} · ${score} pts`, url: url.href, go: '/',
+      desc: `${tiers.map((t) => SQ[t]).join('')} ${ft} of 77 ft up the Rotunda. Seven UVA prompts, 25 seconds each. Can you climb higher?` }), 'public, max-age=86400');
+  }
+  m = url.pathname.match(/^\/g\/([A-Za-z2-9]{6})\/?$/);
+  if (m && env.DB) {
+    const db = resilient(env.DB);
+    try {
+      await ensureSchema(db);
+      const code = m[1].toUpperCase();
+      const g = await db.prepare('SELECT name FROM groups WHERE code = ?1').bind(code).first();
+      if (!g) return home();
+      const n = await db.prepare('SELECT COUNT(*) AS n FROM members WHERE code = ?1').bind(code).first();
+      return html(previewPage(url.origin, { title: `Join “${g.name}” on HOOSKRILLION`, url: url.href, go: `/?g=${code}`,
+        desc: `${n.n} member${n.n === 1 ? '' : 's'} so far. A private leaderboard for the daily UVA trivia climb: seven prompts, 25 seconds each, rarer answers climb higher.` }), 'public, max-age=300');
+    } catch (e) { console.error('page error', e && e.stack || e); return home(); }
+  }
+  return home();
+}
+
 /* ---------- request handling ---------- */
 async function readBody(request) {
   const len = Number(request.headers.get('Content-Length') || 0);
@@ -314,13 +404,37 @@ export async function handle(request, env, opts = {}) {
     }
     if (method === 'GET' && route === 'board') return out(await board(db, day, dev));
     if (method === 'GET' && route === 'recap') return out(await recap(db, day, now));
+    if (method === 'GET' && route === 'groups') return out({ groups: await myGroups(db, dev) });
+    if (method === 'GET' && route === 'group') {
+      const code = groupCode(url.searchParams.get('code'));
+      if (!code) throw new HttpError(400, 'bad_code');
+      if (url.searchParams.get('peek')) {
+        // what a join link shows before joining: the group's name and size, nothing about its members
+        const g = await db.prepare('SELECT name FROM groups WHERE code = ?1').bind(code).first();
+        if (!g) throw new HttpError(404, 'no_group');
+        const n = await db.prepare('SELECT COUNT(*) AS n FROM members WHERE code = ?1').bind(code).first();
+        const mine = await db.prepare('SELECT 1 FROM members WHERE code = ?1 AND dev = ?2').bind(code, dev).first();
+        return out({ code, name: g.name, members: n.n, member: !!mine });
+      }
+      return out(await groupBoard(db, code, day, dev));
+    }
+    if (method === 'GET' && route === 'practice') {
+      const d = url.searchParams.get('day');
+      if (!d) {
+        const { results } = await db.prepare('SELECT day FROM days WHERE day < ?1 AND day >= ?2 ORDER BY day DESC LIMIT 90').bind(day, LAUNCH_DAY).all();
+        return out({ days: results.map((r) => ({ day: r.day, num: dayNum(r.day) })) });
+      }
+      const order = await practiceOrder(db, dayArg(d), day);
+      return out({ day: d, num: dayNum(d), prompts: order.map((pi) => P[pi].q), key: answerKey(order) });
+    }
 
     if (method === 'POST' && route === 'challenge') {
       if (!await allow(db, 'ch:' + ip, lim.challenge, 36e5, now)) throw new HttpError(429, 'slow');
       const id = randomToken(), salt = randomToken();
       if (Math.random() < 0.05) await db.batch([
         db.prepare('DELETE FROM challenges WHERE exp < ?1').bind(now),
-        db.prepare('DELETE FROM limits WHERE exp < ?1').bind(now)]);
+        db.prepare('DELETE FROM limits WHERE exp < ?1').bind(now),
+        db.prepare('DELETE FROM transfers WHERE exp < ?1').bind(now)]);
       await db.prepare('INSERT INTO challenges (id, salt, exp) VALUES (?1, ?2, ?3)').bind(id, salt, now + 120000).run();
       return out({ id, salt, bits: POW_BITS });
     }
@@ -385,6 +499,80 @@ export async function handle(request, env, opts = {}) {
       if (!raw) return out({ ok: false, why: 'empty' });
       await db.prepare('UPDATE plays SET last_try = ?1 WHERE day = ?2 AND dev = ?3 AND idx = ?4').bind(now, day, dev, i).run();
       return out({ ok: false, why: hit && hit.amb ? 'amb' : 'no', raw });
+    }
+
+    if (method === 'POST' && route === 'practice') {
+      // a past day's prompt, checked like the real thing but never saved: no score, no leaderboard
+      if (!await allow(db, 'pr:' + ip, lim.practice, 36e5, now)) throw new HttpError(429, 'slow');
+      const i = intArg(b.i, 0, 6);
+      if (i === null) throw new HttpError(400, 'bad_index');
+      const order = await practiceOrder(db, dayArg(b.day), day);
+      const raw = SAFE.clean(typeof b.guess === 'string' ? b.guess.slice(0, 200) : '').slice(0, 60);
+      if (!raw) return out({ ok: false, why: 'empty' });
+      const hit = match(P[order[i]], raw);
+      if (hit && hit.e) return out({ ok: true, pick: { canon: hit.e.name, tier: hit.e.tier, how: hit.how, raw } });
+      return out({ ok: false, why: hit && hit.amb ? 'amb' : 'no', raw });
+    }
+
+    if (method === 'POST' && route.startsWith('group/')) {
+      if (await db.prepare('SELECT 1 FROM banned WHERE dev = ?1').bind(dev).first()) throw new HttpError(403, 'blocked');
+      const joined = (await db.prepare('SELECT COUNT(*) AS n FROM members WHERE dev = ?1').bind(dev).first()).n;
+      if (route === 'group/create') {
+        const chk = SAFE.check(typeof b.name === 'string' ? b.name.slice(0, 64) : '');
+        if (!chk.ok) throw new HttpError(400, 'name', { why: chk.why });
+        if (!chk.name) throw new HttpError(400, 'name', { why: 'Give your group a name.' });
+        if (joined >= GROUP.maxJoined) throw new HttpError(409, 'too_many_groups');
+        const owned = (await db.prepare('SELECT COUNT(*) AS n FROM groups WHERE owner = ?1').bind(dev).first()).n;
+        if (owned >= GROUP.maxOwned) throw new HttpError(409, 'too_many_groups');
+        if (!await allow(db, 'gc:' + ip, lim.group, 36e5, now)) throw new HttpError(429, 'slow');
+        let code = null;
+        for (let k = 0; k < 5 && !code; k++) {
+          const c = newCode(6);
+          const r = await db.prepare('INSERT OR IGNORE INTO groups (code, name, owner, created) VALUES (?1, ?2, ?3, ?4)').bind(c, chk.name, dev, now).run();
+          if (r.meta.changes === 1) code = c;
+        }
+        if (!code) throw new HttpError(503, 'busy');
+        await db.prepare('INSERT OR IGNORE INTO members (code, dev, joined) VALUES (?1, ?2, ?3)').bind(code, dev, now).run();
+        return out({ ok: true, code, name: chk.name, groups: await myGroups(db, dev) });
+      }
+      const code = groupCode(b.code);
+      if (!code) throw new HttpError(400, 'bad_code');
+      if (route === 'group/join') {
+        const g = await db.prepare('SELECT name FROM groups WHERE code = ?1').bind(code).first();
+        if (!g) throw new HttpError(404, 'no_group');
+        if (!await db.prepare('SELECT 1 FROM members WHERE code = ?1 AND dev = ?2').bind(code, dev).first()) {
+          if (joined >= GROUP.maxJoined) throw new HttpError(409, 'too_many_groups');
+          const n = (await db.prepare('SELECT COUNT(*) AS n FROM members WHERE code = ?1').bind(code).first()).n;
+          if (n >= GROUP.maxMembers) throw new HttpError(409, 'full');
+          if (!await allow(db, 'gj:' + ip, lim.join, 36e5, now)) throw new HttpError(429, 'slow');
+          await db.prepare('INSERT OR IGNORE INTO members (code, dev, joined) VALUES (?1, ?2, ?3)').bind(code, dev, now).run();
+        }
+        return out({ ok: true, code, name: g.name, groups: await myGroups(db, dev) });
+      }
+      if (route === 'group/leave') {
+        await db.prepare('DELETE FROM members WHERE code = ?1 AND dev = ?2').bind(code, dev).run();
+        return out({ ok: true, groups: await myGroups(db, dev) });
+      }
+      throw new HttpError(404, 'not_found');
+    }
+
+    if (method === 'POST' && route === 'transfer') {
+      // a one-time code that moves this browser's climbs and streak to another browser or a home-screen app
+      if (setCookie) throw new HttpError(409, 'nothing_yet');
+      if (!await allow(db, 'tr:' + ip, lim.transfer, 36e5, now)) throw new HttpError(429, 'slow');
+      await db.prepare('DELETE FROM transfers WHERE exp < ?1').bind(now).run();
+      const code = newCode(8);
+      await db.prepare('INSERT INTO transfers (code, token, exp) VALUES (?1, ?2, ?3)').bind(code, token, now + 15 * 60000).run();
+      return out({ code: code.slice(0, 4) + '-' + code.slice(4), minutes: 15 });
+    }
+    if (method === 'POST' && route === 'transfer/claim') {
+      if (!await allow(db, 'tc:' + ip, lim.transfer, 36e5, now)) throw new HttpError(429, 'slow');
+      const code = typeof b.code === 'string' ? b.code.toUpperCase().replace(/[^A-Z2-9]/g, '') : '';
+      if (code.length !== 8) throw new HttpError(400, 'bad_code');
+      const t = await db.prepare('DELETE FROM transfers WHERE code = ?1 AND exp >= ?2 RETURNING token').bind(code, now).first();
+      if (!t || !/^[A-Za-z0-9_-]{43}$/.test(t.token)) throw new HttpError(404, 'no_code');
+      const moved = `${COOKIE}=${t.token}; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=34560000`;
+      return json({ ok: true }, 200, { 'Set-Cookie': moved });
     }
 
     if (method === 'POST' && route === 'suggest') {

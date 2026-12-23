@@ -126,12 +126,16 @@ const GROUPS={...GRP,tcoach:'sp',champs:'champ',t19:'champ',vapub:'col',vapriv:'
 function pick7(seed,list=P.slice(0,LEGACY_COUNT),grp=GRP){const r=rng(seed),ix=list.map((_,i)=>i);for(let i=ix.length-1;i>0;i--){const j=Math.floor(r()*(i+1));[ix[i],ix[j]]=[ix[j],ix[i]]}const out=[],g=new Set();for(const i of ix){const k=grp[list[i].id];if(k&&g.has(k))continue;if(k)g.add(k);out.push(i);if(out.length===7)break}return out}
 
 /* A day's 7 prompt ids. recent = the ids of the days before it, newest first.
- * Prompts used in the last few days are skipped (as many days as the bank allows), prompts unseen
- * the longest go first, and no two prompts from the same group share a day. */
+ * Prompts used in the last several days are skipped, prompts unseen the longest go first, and no two
+ * prompts from the same group share a day (a prompt's group is its g field, or GROUPS above).
+ * Every day gets at least 3 easy prompts (lvl 1) and at most 1 hard one (lvl 3), and opens with an
+ * easy one, so nobody's climb starts on a wall. */
+const LEVEL=p=>p&&p.lvl||2;
 function planDay(day,recent){
   if(day<=LAUNCH_DAY)return pick7(hash('hoos'+day)).map(i=>P[i].id);
-  const r=rng(hash('hoos'+day)),ids=P.map(p=>p.id);
-  const gap=Math.max(1,Math.floor((ids.length-14)/7));            // days a prompt sits out after use
+  const r=rng(hash('hoos'+day)),byId=new Map(P.map(p=>[p.id,p])),ids=P.map(p=>p.id);
+  const grp=id=>(byId.get(id).g)||GROUPS[id],lv=id=>LEVEL(byId.get(id));
+  const gap=Math.max(1,Math.min(10,Math.floor((ids.length-21)/7)));   // days a prompt sits out after use
   const blocked=new Set(recent.slice(0,gap).flat());
   const last=new Map();recent.forEach((d,k)=>d.forEach(id=>{if(!last.has(id))last.set(id,k)}));
   const score=new Map(ids.map(id=>[id,(last.has(id)?last.get(id):recent.length+6)+r()*2.5]));
@@ -139,9 +143,13 @@ function planDay(day,recent){
   if(pool.length<10)pool=ids.slice();
   pool.sort((a,b)=>score.get(b)-score.get(a));
   const out=[],g=new Set();
-  for(const id of pool){const k=GROUPS[id];if(k&&g.has(k))continue;if(k)g.add(k);out.push(id);if(out.length===7)break}
-  for(let i=out.length-1;i>0;i--){const j=Math.floor(r()*(i+1));[out[i],out[j]]=[out[j],out[i]]}
-  return out;
+  const take=id=>{const k=grp(id);if(out.includes(id)||(k&&g.has(k)))return false;if(k)g.add(k);out.push(id);return true};
+  for(const id of pool){if(out.filter(x=>lv(x)===1).length>=3)break;if(lv(id)===1)take(id)}
+  for(const id of pool){if(out.length===7)break;if(lv(id)===3&&out.some(x=>lv(x)===3))continue;take(id)}
+  for(const id of pool){if(out.length===7)break;take(id)}                 // only if the rules above left a gap
+  const first=out.find(id=>lv(id)===1),rest=out.filter(id=>id!==first);
+  for(let i=rest.length-1;i>0;i--){const j=Math.floor(r()*(i+1));[rest[i],rest[j]]=[rest[j],rest[i]]}
+  return first?[first,...rest]:rest;
 }
 
 export { TIERS, TMAP, P, setBank, validPrompt, prepPrompt, match, norm, SAFE, pick7, planDay, hash, GRP, GROUPS, LAUNCH_DAY };

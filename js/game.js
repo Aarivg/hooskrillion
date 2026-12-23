@@ -28,6 +28,11 @@ async function loadRecap(){
 function home(){
   $('lbNum').textContent='#'+V.num;
   $('stamp').textContent=`Climb #${V.num} · Streak ${V.stats.streak}`;
+  const st=V.stats,sn=$('streakNote');
+  // a streak that today's climb would extend gets a nudge; a finished day shows where things stand
+  if(st.streak&&V.status!=='done')sn.textContent=`🔥 ${st.streak}-day streak. Climb today to keep it going.`;
+  else if(st.played)sn.textContent=`${st.played} climb${st.played>1?'s':''} · best ${st.top} pts · ${st.gems} hidden gem${st.gems===1?'':'s'} found`;
+  else sn.textContent='';
   const b=$('startBtn');
   if(V.status==='done'){b.textContent='▲ See today’s climb ▲';meter(V.score)}
   else if(V.status==='play'){b.textContent='▲ Resume climb ▲';meter(V.score)}
@@ -127,14 +132,14 @@ async function nextPrompt(){
 
 /* ---------- results ---------- */
 const pctOf=(i,name)=>V.climbers&&V.said&&V.said[i]&&V.said[i][name]?Math.max(1,Math.round(100*V.said[i][name]/V.climbers)):0;
-function answerKey(k,mine,i){
+function answerKey(k,mine,i,pct=pctOf){
   const wrap=document.createElement('div');wrap.className='key';
   for(const g of k.tiers){
     const row=document.createElement('div');row.className='krow';
     const h=document.createElement('span');h.className='kt';h.style.color=TIERS[g.t].c;h.textContent=TIERS[g.t].n+' · '+TIERS[g.t].p;
     const v=document.createElement('span');
     g.names.forEach((n,j)=>{if(j)v.append(' · ');if(n===mine){const m=document.createElement('mark');m.textContent=n;v.append(m)}else v.append(n);
-      const p=pctOf(i,n);if(p){const s=document.createElement('span');s.className='kpct';s.textContent=p+'%';v.append(s)}});
+      const p=pct(i,n);if(p){const s=document.createElement('span');s.className='kpct';s.textContent=p+'%';v.append(s)}});
     row.append(h,v);wrap.append(row);
   }
   return wrap;
@@ -164,7 +169,34 @@ function finish(){
     const pt=document.createElement('span');pt.className='px';pt.style.color=T.c;pt.textContent=T.p;
     sm.append(sw,mid,pt);det.append(sm,answerKey(V.key[i],x.canon,i),suggestForm(i));li.append(det);ul.append(li)});
   nextIn();clearInterval(nextTimer);nextTimer=setInterval(nextIn,30000);
+  homeScreenTip();
   refreshBoard();
+}
+
+/* ---------- home screen + moving between browsers ---------- */
+const standalone=matchMedia('(display-mode: standalone)').matches||navigator.standalone===true;
+const isIOS=/iP(hone|ad|od)/.test(navigator.userAgent)||(navigator.platform==='MacIntel'&&navigator.maxTouchPoints>1);
+let installEvt=null;
+addEventListener('beforeinstallprompt',e=>{e.preventDefault();installEvt=e;if($('a2hs'))homeScreenTip()});
+/* after a climb: suggest adding the game to the home screen, once, until dismissed */
+function homeScreenTip(){
+  const box=$('a2hs');if(!box)return;
+  box.hidden=standalone||LS.get('hk:a2hs-x')||!(isIOS||installEvt);
+  if(box.hidden)return;
+  $('a2hsIOS').hidden=!isIOS;$('a2hsBtn').hidden=isIOS||!installEvt;
+}
+async function getMoveCode(out){
+  out.textContent='Getting a code…';
+  try{const r=await API.post('transfer');out.textContent='';
+    const b=document.createElement('b');b.className='px code';b.textContent=r.code;
+    out.append(b,` Works once, for ${r.minutes} minutes. On the other device, open HOOSKRILLION and enter it under “Have a transfer code?”.`)}
+  catch(e){out.textContent=e.code==='nothing_yet'?'Play a climb first, then you’ll have something to move.':say(e.code)}
+}
+async function claimMove(e){
+  e.preventDefault();const m=$('moveMsg'),v=$('moveCode').value;
+  if(v.replace(/[^A-Za-z2-9]/g,'').length!==8){m.textContent='Codes look like ABCD-2345.';return}
+  try{await API.post('transfer/claim',{code:v});m.textContent='Moved. Loading your climbs…';setTimeout(()=>location.reload(),600)}
+  catch(err){m.textContent=err.code==='no_code'?'That code didn’t work. Codes work once, for 15 minutes.':say(err.code)}
 }
 /* "Missing an answer?" under each prompt's answer key; reports go to the owner for review */
 function suggestForm(i){
@@ -189,12 +221,18 @@ function nextIn(){
   const ms=Math.max(0,dayEndsAt-Date.now()),h=Math.floor(ms/36e5),min=Math.ceil(ms%36e5/6e4);
   $('nextGame').textContent=`Next climb in ${h?h+'h ':''}${min===60?59:min}m. One set of 7 prompts a day.`;
 }
+/* the link in a shared result opens a page whose preview shows the day and score (see server pages()) */
 function shareText(){
-  return `HOOSKRILLION #${V.num} · ${V.score} pts\n${V.picks.map(x=>TIERS[x.tier].sq).join('')}\n${(Math.min(1,V.score/700)*77).toFixed(1)} of 77 ft up the Rotunda\n${location.origin}`;
+  return `HOOSKRILLION #${V.num} · ${V.score} pts\n${V.picks.map(x=>TIERS[x.tier].sq).join('')}\n${(Math.min(1,V.score/700)*77).toFixed(1)} of 77 ft up the Rotunda\n${location.origin}/s/${V.num}-${V.picks.map(x=>x.tier).join('')}`;
 }
 const canShare=!!navigator.share&&matchMedia('(pointer:coarse)').matches;
 function wireDone(){
   if($('done').dataset.w)return;$('done').dataset.w=1;
+  $('dPrac').addEventListener('click',pracOpen);
+  $('a2hsX').addEventListener('click',()=>{LS.set('hk:a2hs-x',1);$('a2hs').hidden=true});
+  $('a2hsCode').addEventListener('click',()=>getMoveCode($('a2hsOut')));
+  $('a2hsBtn').addEventListener('click',async()=>{if(!installEvt)return;installEvt.prompt();try{await installEvt.userChoice}catch(e){}installEvt=null;$('a2hs').hidden=true});
+  $('moveGet').addEventListener('click',()=>getMoveCode($('moveOut')));
   if(canShare)$('shareBtn').textContent='Share result';
   $('shareBtn').addEventListener('click',async()=>{const t=shareText();
     // phones get the share sheet (Messages, Instagram, group chats); everyone else copies

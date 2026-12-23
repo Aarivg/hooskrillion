@@ -2,7 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { handle, orderFor, dayKey, CLOCK, GRACE } from '../server/app.js';
+import { handle, orderFor, dayKey, CLOCK, GRACE, pages } from '../server/app.js';
 import { P, TIERS, planDay, setBank } from '../server/bank.gen.js';
 import { BANK } from './bank-source.mjs';
 
@@ -341,4 +341,136 @@ test('the bank comes from the database, and malformed rows are skipped', async (
   assert.equal(s.status, 200);
   assert.ok(!P.some((x) => x.id === 'broken'));
   assert.equal(P.length, BANK.length);
+});
+
+/* ---------- groups ---------- */
+test('groups: start one, share the code, see only members on its board', async () => {
+  const w = world(), a = w.player(), b = w.player('198.51.100.40'), c = w.player('198.51.100.41');
+  await a.get('state');
+  const made = await a.post('group/create', { name: 'Hereford 3rd Floor' });
+  assert.equal(made.status, 200);
+  assert.match(made.data.code, /^[A-HJ-NP-Z2-9]{6}$/);
+  const code = made.data.code;
+  assert.deepEqual(made.data.groups.map((g) => [g.code, g.n, g.mine]), [[code, 1, true]]);
+
+  const peek = (await b.get(`group?peek=1&code=${code.toLowerCase()}`)).data;
+  assert.deepEqual([peek.name, peek.members, peek.member], ['Hereford 3rd Floor', 1, false]);
+  assert.equal(peek.rows, undefined, 'a join link shows nothing about members before joining');
+  assert.equal((await b.get(`group?code=${code}`)).status, 403, 'only members see the board');
+
+  assert.equal((await b.post('group/join', { code })).data.ok, true);
+  assert.equal((await b.post('group/join', { code })).data.ok, true, 'joining twice is harmless');
+  await a.start('Alpha'); await climb(w, a, gem);
+  await b.start('Bravo'); await climb(w, b, common);
+  await c.start('Charlie'); await climb(w, c, gem);         // not a member
+  const board = (await b.get(`group?code=${code}`)).data;
+  assert.deepEqual(board.rows.map((r) => [r.name, r.me]), [['Alpha', false], ['Bravo', true]]);
+  assert.equal(board.members, 2);
+  assert.equal((await w.player('198.51.100.42').get('board')).data.count, 3, 'the main board still has everyone');
+
+  const left = (await b.post('group/leave', { code })).data;
+  assert.deepEqual(left.groups, []);
+  assert.equal((await b.get(`group?code=${code}`)).status, 403);
+});
+
+test('groups: names filtered, codes checked, and limits hold', async () => {
+  const w = world(), p = w.player();
+  await p.get('state');
+  assert.equal((await p.post('group/create', { name: 'shit squad' })).status, 400);
+  assert.equal((await p.post('group/create', { name: '' })).status, 400);
+  assert.equal((await p.post('group/create', { name: 'follow me on insta' })).status, 400);
+  assert.equal((await p.post('group/create', { name: '<script>x</script>' })).status, 400);
+  assert.equal((await p.post('group/join', { code: 'NOPE00' })).status, 400, 'bad characters');
+  assert.equal((await p.post('group/join', { code: "' OR 1=1" })).status, 400);
+  assert.equal((await p.post('group/join', { code: 'ZZZZZZ' })).status, 404);
+  assert.equal((await p.get('group?code=ABC')).status, 400);
+  for (let k = 0; k < 10; k++) assert.equal((await p.post('group/create', { name: 'Club ' + k })).status, 200);
+  assert.equal((await p.post('group/create', { name: 'One more' })).status, 409, 'ten owned groups per browser');
+
+  const q = w.player('198.51.100.50');
+  await q.get('state');
+  for (let k = 0; k < 3; k++) await q.post('group/create', { name: 'Hall ' + k });
+  assert.equal((await q.post('group/create', { name: 'Over' }, {})).status, 200);
+  const w2 = world({ group: 2 }), r = w2.player();
+  await r.get('state');
+  await r.post('group/create', { name: 'A1' }); await r.post('group/create', { name: 'A2' });
+  assert.equal((await r.post('group/create', { name: 'A3' })).status, 429, 'per-network creation limit');
+  assert.equal((await r.req({ method: 'POST', path: 'group/create', body: { name: 'X1' }, origin: 'https://evil.example' })).status, 403);
+});
+
+test('groups: a banned browser can neither start nor join one', async () => {
+  const w = world(), p = w.player();
+  const s = await p.get('state');
+  const dev = createHash('sha256').update('dev:' + p.cookie.split('=')[1]).digest('base64url');
+  w.env.DB.raw.prepare('INSERT INTO banned (dev, note) VALUES (?, ?)').run(dev, 'test');
+  assert.equal(s.status, 200);
+  assert.equal((await p.post('group/create', { name: 'Nope' })).status, 403);
+});
+
+/* ---------- practice ---------- */
+test('practice: past days only, answers checked, nothing saved', async () => {
+  const w = world(), a = w.player();
+  await a.start('Wahoo'); await climb(w, a, common);
+  w.clock.t += 864e5;                                      // the next day
+  const p = w.player('198.51.100.60');
+  const list = (await p.get('practice')).data;
+  assert.deepEqual(list.days.map((d) => d.num), [1]);
+  assert.equal((await p.get(`practice?day=${dayKey(w.clock.t)}`)).status, 404, 'never today');
+  assert.equal((await p.get('practice?day=2026-12-01')).status, 404, 'never before launch');
+  assert.equal((await p.get('practice?day=bogus')).status, 404);
+  const day = (await p.get(`practice?day=${DAY}`)).data;
+  assert.deepEqual(day.prompts, LAUNCH.map((_, i) => prompt(i).q));
+  const hit = (await p.post('practice', { day: DAY, i: 0, guess: gem(0) })).data;
+  assert.deepEqual([hit.ok, hit.pick.canon, hit.pick.tier], [true, gem(0), 5]);
+  assert.equal((await p.post('practice', { day: DAY, i: 0, guess: 'zzzz nothing' })).data.why, 'no');
+  assert.equal((await p.post('practice', { day: dayKey(w.clock.t), i: 0, guess: 'x' })).status, 404, 'no peeking at today');
+  assert.equal((await p.post('practice', { day: DAY, i: 9, guess: 'x' })).status, 400);
+  const plays = w.env.DB.raw.prepare('SELECT COUNT(*) AS n FROM plays').get().n;
+  assert.equal(plays, 1, 'practice never creates a play');
+  assert.equal((await p.get('state')).data.stats.played, 0);
+});
+
+/* ---------- moving to another browser ---------- */
+test('transfer codes move a streak to another browser, once, for 15 minutes', async () => {
+  const w = world(), a = w.player();
+  await a.start('Mover'); await climb(w, a, common);
+  const fresh = w.player('198.51.100.70');
+  assert.equal((await fresh.post('transfer')).status, 409, 'a brand-new browser has nothing to move');
+  const { code } = (await a.post('transfer')).data;
+  assert.match(code, /^[A-HJ-NP-Z2-9]{4}-[A-HJ-NP-Z2-9]{4}$/);
+  const b = w.player('198.51.100.71');
+  await b.get('state');
+  const claim = await b.post('transfer/claim', { code: code.toLowerCase() });
+  assert.equal(claim.status, 200);
+  assert.match(claim.setCookie, /^__Host-hk=[A-Za-z0-9_-]{43}; Path=\/; Secure; HttpOnly; SameSite=Strict/);
+  const s = (await b.get('state')).data;
+  assert.deepEqual([s.status, s.name, s.stats.played], ['done', 'Mover', 1]);
+  assert.equal((await w.player('198.51.100.72').post('transfer/claim', { code })).status, 404, 'single use');
+  const { code: late } = (await a.post('transfer')).data;
+  w.clock.t += 16 * 60000;
+  assert.equal((await w.player('198.51.100.73').post('transfer/claim', { code: late })).status, 404, 'expires');
+  assert.equal((await b.post('transfer/claim', { code: 'short' })).status, 400);
+});
+
+/* ---------- share and invite pages ---------- */
+test('share and invite pages: escaped previews, bad links go home', async () => {
+  const w = world(), p = w.player();
+  await p.get('state');
+  const { code } = (await p.post('group/create', { name: "O'Hill Crew" })).data;
+  const get = (path, t = w.clock.t) => pages(new Request(`${ORIGIN}${path}`), w.env, { now: () => t });
+  const s = await get('/s/1-5432100');
+  assert.equal(s.status, 200);
+  const html = await s.text();
+  assert.match(html, /<meta property="og:title" content="HOOSKRILLION #1 · 285 pts">/);
+  assert.match(html, /🟨🟪🟥🟦⬜⬛⬛/);
+  assert.match(s.headers.get('Content-Security-Policy'), /default-src 'none'/);
+  assert.ok(!/<script/i.test(html));
+  assert.equal((await get('/s/99-5555555')).status, 302, 'a day that has not happened yet');
+  assert.equal((await get('/s/1-9999999')).status, 302);
+  assert.equal((await get('/s/1-55555<script>')).status, 302);
+  const g = await get(`/g/${code}`);
+  const gh = await g.text();
+  assert.match(gh, /Join “O&#39;Hill Crew” on HOOSKRILLION/);
+  assert.match(gh, new RegExp(`url=/\\?g=${code}`));
+  assert.equal((await get('/g/ZZZZZZ')).status, 302);
 });

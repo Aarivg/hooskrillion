@@ -18,10 +18,11 @@ test('no rare answer reaches the browser', () => {
   assert.ok(!html.includes('|5|') && !html.includes('|6|'));
 });
 
-test('strict CSP, no inline scripts, only /api/* runs server code', () => {
+test('strict CSP, no inline scripts, only /api/* and the share and invite pages run server code', () => {
   assert.match(headers, /script-src 'self' https:\/\/gc\.zgo\.at;/);
   assert.match(headers, /frame-ancestors 'none'/);
   assert.match(headers, /Strict-Transport-Security/);
   assert.ok(!/<script(?![^>]*\bsrc=)[^>]*>/i.test(html));
-  assert.deepEqual(JSON.parse(readFileSync('dist/_routes.json', 'utf8')).include, ['/api/*']);
+  assert.deepEqual(JSON.parse(readFileSync('dist/_routes.json', 'utf8')).include, ['/api/*', '/s/*', '/g/*']);
+  assert.match(headers, /manifest-src 'self'/);
 });
