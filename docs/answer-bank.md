@@ -15,5 +15,7 @@ reading the code can't spoil a day. The server loads them on first use and refre
   prompts never change a day already underway. A prompt sits out at least 5 days after it's used, and
   related prompts (the two Dave Matthews Band ones, say) never share a day.
 
-Format of one prompt: `{ id, q, strip, a, tight?, no? }`, where `a` is `Name|tier|alias|alias;Name|tier;…`
-with bank tiers 1–6 (1–3 common, 4–5 rare, 6 the gem). See `js/answers.js` for the full format.
+Format of one prompt: `{ id, q, strip, a, lvl?, g?, tight?, no? }`, where `a` is `Name|tier|alias|alias;Name|tier;…`
+with bank tiers 1–6 (1–3 common, 4–5 rare, 6 the gem). `lvl` is 1 (easy), 2 (medium, the default) or 3 (hard):
+every day gets at least three easy prompts, at most one hard one, and opens on an easy one. Prompts with the same `g`
+(group) never share a day. See `js/answers.js` for the full format.

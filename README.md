@@ -20,6 +20,7 @@
 - One game a day: everyone gets the same 7 prompts, with a new set at midnight Charlottesville time. Rarer valid answers climb higher, and 700 points reaches the top of the Rotunda.
 - ⬜ First-year 10 · 🟦 Tour Guide 30 · 🟥 Lawnie 60 · 🟪 Seven Society 85 · 🟨 One in a Hooskrillion 100
 - Close spellings autocorrect. After your seventh answer you see every accepted answer and what share of today's climbers gave each one.
+- Start a group board for your hall, club or group chat, replay past days in practice mode, and add it to your home screen.
 
 ## Built with
 
