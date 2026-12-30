@@ -20,7 +20,9 @@ test('the day rolls over at midnight in Charlottesville, not UTC', () => {
 
 test('a year of days: 7 distinct prompts, no group pairs, every prompt rests between uses', () => {
   const { P, planDay, GROUPS } = load();
-  const rest = Math.max(1, Math.min(10, Math.floor((P.length - 21) / 7))) + 1;   // 11 days with the real 99-prompt bank
+  const byId = new Map(P.map((p) => [p.id, p]));
+  const live = P.filter((p) => !p.off).length;
+  const rest = Math.max(1, Math.min(10, Math.floor((live - 21) / 7))) + 1;   // 7 days with the 64 prompts in rotation
   const days = [], seen = new Map();
   const d = new Date(Date.UTC(2026, 11, 21));
   for (let k = 0; k < 365; k++, d.setUTCDate(d.getUTCDate() + 1)) {
@@ -28,11 +30,18 @@ test('a year of days: 7 distinct prompts, no group pairs, every prompt rests bet
     const ids = Array.from(planDay(key, days.slice().reverse()));
     assert.equal(new Set(ids).size, 7, key);
     if (k) {
-      const groups = ids.map((id) => GROUPS[id]).filter(Boolean);
+      const groups = ids.map((id) => byId.get(id).g || GROUPS[id]).filter(Boolean);
+      const lv = ids.map((id) => byId.get(id).lvl || 2);
+      if (live >= 40) {
+        assert.ok(lv.filter((l) => l === 1).length >= 4, `${key}: at least four easy prompts`);
+        assert.equal(lv[0], 1, `${key}: opens on an easy prompt`);
+      }
+      assert.ok(lv.filter((l) => l === 3).length <= 1, `${key}: at most one hard prompt`);
+      for (const id of ids) assert.ok(!byId.get(id).off, `${key}: ${id} is switched off`);
       assert.equal(new Set(groups).size, groups.length, `${key}: two prompts from one group`);
     }
     for (const id of ids) { if (seen.has(id)) assert.ok(k - seen.get(id) >= rest, `${id} back after ${k - seen.get(id)} days`); seen.set(id, k); }
     days.push(ids);
   }
-  assert.equal(seen.size, P.length, 'every prompt gets used');
+  assert.equal([...seen.keys()].filter((id) => !byId.get(id).off).length, live, 'every prompt in rotation gets used');
 });
